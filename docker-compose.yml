@@ -1,0 +1,157 @@
+name: envirowatch
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: envirowatch-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: postgres
+      POSTGRES_MULTIPLE_DATABASES: identity_db,environmental_db,alert_db,notification_db
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./scripts/init-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks: [envirowatch]
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: envirowatch-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MGMT_PORT:-15672}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    networks: [envirowatch]
+
+  mailhog:
+    image: mailhog/mailhog:latest
+    container_name: envirowatch-mailhog
+    ports:
+      - "${MAILHOG_SMTP_PORT:-1025}:1025"
+      - "${MAILHOG_UI_PORT:-8025}:8025"
+    networks: [envirowatch]
+
+  identity-api:
+    build:
+      context: .
+      dockerfile: src/Services/Identity/EnviroWatch.Identity.Api/Dockerfile
+    container_name: envirowatch-identity-api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Default: Host=postgres;Port=5432;Database=identity_db;Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Username: ${RABBITMQ_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
+    ports:
+      - "${IDENTITY_API_PORT:-5001}:8080"
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    networks: [envirowatch]
+
+  environmental-api:
+    build:
+      context: .
+      dockerfile: src/Services/Environmental/EnviroWatch.Environmental.Api/Dockerfile
+    container_name: envirowatch-environmental-api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Default: Host=postgres;Port=5432;Database=environmental_db;Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Username: ${RABBITMQ_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
+    ports:
+      - "${ENVIRONMENTAL_API_PORT:-5002}:8080"
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    networks: [envirowatch]
+
+  ingestion-worker:
+    build:
+      context: .
+      dockerfile: src/Services/Ingestion/EnviroWatch.Ingestion.Worker/Dockerfile
+    container_name: envirowatch-ingestion-worker
+    environment:
+      DOTNET_ENVIRONMENT: Production
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Username: ${RABBITMQ_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+    networks: [envirowatch]
+
+  alert-worker:
+    build:
+      context: .
+      dockerfile: src/Services/Alert/EnviroWatch.Alert.Worker/Dockerfile
+    container_name: envirowatch-alert-worker
+    environment:
+      DOTNET_ENVIRONMENT: Production
+      ConnectionStrings__Default: Host=postgres;Port=5432;Database=alert_db;Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Username: ${RABBITMQ_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    networks: [envirowatch]
+
+  notification-worker:
+    build:
+      context: .
+      dockerfile: src/Services/Notification/EnviroWatch.Notification.Worker/Dockerfile
+    container_name: envirowatch-notification-worker
+    environment:
+      DOTNET_ENVIRONMENT: Production
+      ConnectionStrings__Default: Host=postgres;Port=5432;Database=notification_db;Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Username: ${RABBITMQ_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
+      Smtp__Host: mailhog
+      Smtp__Port: 1025
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      mailhog: { condition: service_started }
+    networks: [envirowatch]
+
+  gateway:
+    build:
+      context: .
+      dockerfile: src/Gateway/EnviroWatch.Gateway/Dockerfile
+    container_name: envirowatch-gateway
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+    ports:
+      - "${GATEWAY_PORT:-5000}:8080"
+    depends_on:
+      identity-api: { condition: service_started }
+      environmental-api: { condition: service_started }
+    networks: [envirowatch]
+
+volumes:
+  postgres-data:
+
+networks:
+  envirowatch:
+    driver: bridge
