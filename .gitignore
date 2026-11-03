@@ -70,3 +70,6 @@ desktop.ini
 *.swp
 *.swo
 *~
+
+# File tam cua phien lam viec (khong commit)
+.tmp/

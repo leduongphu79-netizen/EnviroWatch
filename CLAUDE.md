@@ -86,9 +86,13 @@ Mọi host port có thể override qua `.env` (xem `.env.example`).
    nếu bus không kết nối được.
 3. **MassTransit transport là RabbitMQ** (không in-memory). Ngay cả trong dev,
    messaging phải đi qua broker thật để test đúng behavior.
-4. **Database bootstrap bằng `EnsureCreatedAsync` trong Phase 0** — mỗi service
-   chỉ tạo một bảng `SchemaMarker` giữ chỗ để chứng minh kết nối Postgres chạy.
-   Sang Phase 1+ sẽ chuyển sang EF Core migrations đầy đủ.
+4. **Database bootstrap** — Phase 0 dùng `EnsureCreatedAsync`: mỗi service chỉ tạo một
+   bảng `SchemaMarker` giữ chỗ để chứng minh kết nối Postgres chạy.
+   **Cảnh báo:** `EnsureCreatedAsync()` **không làm gì** nếu database đã có bảng, nên khi
+   thêm bảng mới ở Phase 1+ nó sẽ **không** tạo — đã gặp đúng lỗi này với `alert_db` (đã có
+   `SchemaMarkers` từ Phase 0). Alert Service vì vậy dùng `AlertDbBootstrapper` chạy
+   `CREATE TABLE IF NOT EXISTS` (idempotent) lúc startup; các service khác nên làm tương tự
+   khi thêm bảng. Về sau chuyển hẳn sang EF Core migrations (xem mục Alert Service bên dưới).
 5. **Serilog console-only** — logs chảy ra stdout, Docker thu, dễ xem bằng
    `docker compose logs -f <service>`. Chưa cần sink file/Elasticsearch.
 6. **Event contract chốt sẵn trong `EnviroWatch.Contracts`** — mọi service phụ
@@ -146,12 +150,48 @@ dotnet build
 dotnet test
 ```
 
-## Giai đoạn kế tiếp (Phase 1+ ngoài scope Phase 0)
+## Alert Service (Phase 1 — đã xong)
 
+Thiết kế đầy đủ: `docs/alert-service-design.md`. Nguồn tham chiếu logic: `prototype/src/alerts.js`.
+
+- **Project test đúng tên là `EnviroWatch.Alert.Worker.Tests`** (không phải
+  `EnviroWatch.Alert.Tests`). 68 test: 55 unit thuần + 5 qua RabbitMQ thật + 8 trên Postgres thật.
+- **Cấu trúc:** `Domain/` là logic thuần (không RabbitMQ, không EF Core) — 11 luật
+  (7 đơn + 4 composite), `AlertEvaluator`, `AlertStateTracker`. `Data/` là EF Core,
+  `Messaging/` là MassTransit. Guid của luật nằm **một chỗ duy nhất**: `Domain/AlertRuleIds.cs`
+  (bảng đông cứng, có test chống đổi giá trị).
+- **`Alert:ReadingTtl` — mặc định `00:30:00`**, cấu hình qua `appsettings.json` hoặc biến môi
+  trường `Alert__ReadingTtl` (`ALERT_READING_TTL` trong `.env`). Số đo cũ hơn mốc này bị loại
+  khỏi snapshot nên không ghép được vào luật composite. Chọn 30 phút = 2× chu kỳ polling dự
+  kiến của Ingestion (15 phút); nếu TTL bằng đúng chu kỳ thì luật composite sẽ chập chờn.
+- **`AlertDbBootstrapper`** tạo 3 bảng `active_alerts` / `alert_events` / `region_readings`
+  bằng `CREATE TABLE IF NOT EXISTS` lúc startup. Chống báo trùng dựa vào
+  `UNIQUE(region_id, rule_code)` của `active_alerts`, nên trạng thái sống qua restart container.
+  **TODO Phase 2:** chuyển sang EF Core migrations — cần package
+  `Microsoft.EntityFrameworkCore.Design` và tool `dotnet-ef` cài dạng **local tool trong thư mục
+  dự án** (`dotnet new tool-manifest`), **không** cài global; phải hỏi chủ dự án trước khi cài.
+- **Resolve chưa có event trên bus:** contract không có `AlertResolved`, nên khi alert hết điều
+  kiện service chỉ ghi `alert_events(type='resolved')` + log. Muốn Notification gửi mail "đã hết
+  cảnh báo" thì phải thêm record vào `EnviroWatch.Contracts` — xem §9.1 của design doc.
+- **Chạy integration test:** phải `docker compose stop alert-worker` trước. Nếu container đang
+  chạy, nó cũng subscribe exchange `MeasurementRecorded` nên mỗi message bị xử lý hai lần và các
+  assert "chỉ MỘT alert" sẽ đỏ.
+
+## Lưu ý khi build Docker
+
+Repo có `.dockerignore` loại `**/bin/` và `**/obj/`. **Đừng xóa nó.** Các Dockerfile dùng
+`COPY src/... src/...` rồi `dotnet publish --no-restore`; nếu `obj/` của host bị copy vào
+container thì `project.assets.json` (đường dẫn Windows) ghi đè bản restore trong container và
+build chết với `NETSDK1064: Package ... was not found`.
+
+## Giai đoạn kế tiếp
+
+- ~~Alert: luật đơn + composite, publish 2 event tương ứng.~~ **đã xong (Phase 1)**
 - Identity: đăng ký / đăng nhập, JWT, API key, subscription, ngưỡng.
-- Ingestion: Open-Meteo + WAQI client + simulated fallback.
+- Ingestion: Open-Meteo + WAQI client + simulated fallback. **Hiện chưa service nào publish
+  `MeasurementRecorded`, nên Alert Worker trong Docker chạy nhưng không nhận được gì.**
 - Environmental: lưu time-series + GET current/historical.
-- Alert: luật đơn + composite, publish 2 event tương ứng.
-- Notification: template email, MailKit → MailHog, lưu lịch sử.
+- Notification: template email, MailKit → MailHog, lưu lịch sử. Consume `AlertTriggered` +
+  `CompositeAlertTriggered`.
 - Gateway: JWT validation + rate limit middleware.
 - Frontend Vue 3 + Vite.

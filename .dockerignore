@@ -1,0 +1,17 @@
+# Artifact build cua host: KHONG duoc copy vao container.
+# Neu copy, project.assets.json cua host (duong dan Windows) se ghi de ban restore
+# trong container va `dotnet publish --no-restore` se bao NETSDK1064 khong tim thay package.
+**/bin/
+**/obj/
+**/TestResults/
+
+# Khong can cho build
+.git/
+.github/
+.tmp/
+.vs/
+.vscode/
+docs/
+prototype/
+**/*.user
+**/node_modules/
