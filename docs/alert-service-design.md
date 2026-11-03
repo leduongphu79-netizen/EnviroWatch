@@ -498,29 +498,56 @@ Không port sang Alert Service:
 - `OpenMeteoAdapter`, `WaqiAdapter`, `SimulatedAdapter`, `Ingestor`, `Store` — thuộc
   Ingestion/Environmental Service, để Phase sau.
 
-### Bước 3 — integration test với RabbitMQ thật
+### Bước 3 — integration test với RabbitMQ thật (`RabbitMqAlertFlowTests`, 5 test)
 
 Dùng container `envirowatch-rabbitmq` đã có trong `docker-compose.yml` (**không pull image mới**),
-kết hợp `InMemoryActiveAlertStore` + `InMemoryRegionReadingStore` để không cần Postgres:
+kết hợp `InMemoryActiveAlertStore` + `InMemoryRegionReadingStore` để không cần Postgres. Mỗi lần
+chạy sinh tên queue riêng (`alert-measurement-test-xxxx`) với `AutoDelete = true`, nên không đụng
+vào endpoint của service thật và tự dọn khi bus đóng.
 
-1. Dựng bus MassTransit thật (consumer + một collector thu message đầu ra).
-2. Publish `MeasurementRecorded(aqi=162)` rồi `(humidity=92)` cho cùng `RegionId`.
-3. Chờ nhận: đúng **1** `AlertTriggered` (`Metric=aqi, Value=162, Threshold=151`) và đúng **1**
-   `CompositeAlertTriggered` (`respiratory-risk`, 2 condition, có `Advice`).
-4. Publish lại y nguyên hai measurement đó **5 lần** → **không** có event mới nào (chống báo trùng qua broker thật).
-5. Publish `aqi=40, humidity=50` → alert resolve (kiểm tra qua store, không có message mới).
-6. Dọn: xóa queue/exchange tạm do test tạo; **không** xóa container của dự án.
+| Test | Nội dung |
+|---|---|
+| `Publishes_single_and_composite_alerts_over_a_real_broker` | Publish `aqi=162` + `humidity=92` → nhận đúng 1 `AlertTriggered` (`Metric=aqi, Value=162, Threshold=151`) và 1 `CompositeAlertTriggered` (`respiratory-risk`, 2 condition, có `Advice`) |
+| `Repeating_the_same_condition_raises_only_one_alert` | Gửi lại y nguyên cặp số đo **6 lần** → vẫn chỉ 1 message mỗi luật |
+| `Values_returning_to_normal_resolve_without_publishing_anything` | `aqi=40, humidity=50` → alert resolve, không có message mới |
+| `Alert_can_be_raised_again_after_it_resolved` | Sau resolve, điều kiện tái xuất hiện → có message thứ hai |
+| `Unknown_metric_is_ignored_and_does_not_break_the_consumer` | Metric lạ bị bỏ qua, số đo hợp lệ sau đó vẫn chạy |
 
-## 8. Package cần cài
+> **Lưu ý khi chạy test:** nếu container `envirowatch-alert-worker` (bản Phase 1) đang chạy thì nó
+> cũng subscribe vào exchange `MeasurementRecorded`, nên mỗi message test publish sẽ được xử lý
+> **hai lần** (một bởi container, một bởi consumer trong test) và các assert "chỉ MỘT alert" sẽ đỏ.
+> Trước khi chạy integration test: `docker compose stop alert-worker`.
 
-- **Bước 2: KHÔNG cần package mới.** `EnviroWatch.Alert.Worker` đã có MassTransit/EF Core/Serilog;
-  project test đã có xUnit 2.9.3 + Microsoft.NET.Test.Sdk 17.14.1. Domain thuần chỉ dùng BCL.
-- **Bước 3: cần thêm vào `EnviroWatch.Alert.Worker.Tests`** (sẽ liệt kê phiên bản chính xác và chờ bạn
-  đồng ý trước khi chạy `dotnet add package`):
-  - `MassTransit` 8.3.4 và `MassTransit.RabbitMQ` 8.3.4 — **đã có trong NuGet cache** vì Worker dùng
-    đúng version này (~2 MB, không tải mới từ mạng).
-  - `Microsoft.Extensions.Hosting` 10.0.0 — để dựng bus trong test (đã có trong cache).
-  - **Không** dùng Testcontainers cho Alert (đã có RabbitMQ trong compose).
+> **Phát hiện phụ:** không test được giá trị `NaN`/`Infinity` qua bus, vì `System.Text.Json` mà
+> MassTransit dùng từ chối serialize chúng — bản thân transport đã là một lớp chặn. Hành vi consumer
+> bỏ qua `NaN` vẫn được phủ bởi unit test `AlertProcessingServiceTests.Non_finite_value_is_ignored`.
+
+### Bước 3 — test lớp EF Core trên Postgres thật (`PostgresAlertStoreTests`, 8 test)
+
+Chạy trên container `envirowatch-postgres`, database `alert_db`. Mỗi test dùng `RegionId` random
+nên không đụng dữ liệu của service, và xóa sạch dòng của mình trong `DisposeAsync`.
+
+| Test | Nội dung |
+|---|---|
+| `Bootstrapper_creates_phase1_tables_and_is_idempotent` | Tạo được 3 bảng Phase 1 **dù** DB đã có `SchemaMarkers` của Phase 0; chạy 2 lần không lỗi |
+| `Active_alert_round_trips_through_postgres` | Ghi/đọc alert composite, cột `jsonb` giữ nguyên điều kiện + giá trị thực tế |
+| `Unique_constraint_blocks_a_duplicate_alert` | `UNIQUE(region_id, rule_code)` chặn raise trùng, `TryAddAsync` trả `false` thay vì ném lỗi |
+| `Refresh_updates_values_then_remove_clears_the_row` | Refresh đổi `conditions`/`last_seen` nhưng giữ `since` |
+| `Reading_store_upserts_and_applies_ttl` | TTL 30 phút loại reading quá hạn khỏi snapshot |
+| `Reading_store_ignores_a_late_measurement` | Message tới trễ không ghi đè giá trị mới hơn |
+| `History_store_records_raised_and_resolved` | `alert_events` có đúng 2 dòng `raised` + `resolved` |
+| `Full_flow_on_postgres_raises_once_then_resolves` | Toàn luồng với store Postgres: 4 vòng lặp chỉ raise 1 lần, rồi resolve sạch |
+
+## 8. Package đã dùng
+
+**Không cài thêm package nào, cả Bước 2 lẫn Bước 3.**
+
+- `EnviroWatch.Alert.Worker` đã có sẵn MassTransit 8.3.4 + MassTransit.RabbitMQ 8.3.4, EF Core 10,
+  Npgsql, Serilog từ Phase 0.
+- `EnviroWatch.Alert.Worker.Tests` đã có xUnit 2.9.3 + Microsoft.NET.Test.Sdk 17.14.1, và **nhìn
+  thấy MassTransit / EF Core / Npgsql qua transitive project reference** tới Worker — nên integration
+  test dùng được bus thật và `DbContext` thật mà không cần khai báo `PackageReference` nào.
+- Không dùng Testcontainers: RabbitMQ và Postgres đã có trong `docker-compose.yml` của dự án.
 
 ## 9. Quyết định đã chốt
 
