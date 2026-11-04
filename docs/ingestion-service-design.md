@@ -1,6 +1,6 @@
 # Ingestion Service — Thiết kế (Phase 1)
 
-> **Bản nháp thiết kế, chưa viết code C#.** Nguồn tham chiếu: `prototype/src/adapters/*`,
+> **Thiết kế đã được xác nhận (§10). Bước 2 (logic thuần + test) đã code.** Nguồn tham chiếu: `prototype/src/adapters/*`,
 > `prototype/src/ingestor.js`, `prototype/src/metrics.js`, `prototype/src/store.js` (thứ tự ưu
 > tiên nguồn), `prototype/src/scenarios.js`, `prototype/tests/prototype.test.js`.
 > Event contract (`EnviroWatch.Contracts.Events`) **không thay đổi**. Danh mục region lấy từ
@@ -39,8 +39,8 @@ Ngoài phạm vi:
 |---|---|---|---|
 | 1 | `region.id` là slug | `RegionId` là `Guid` | Adapter nhận `Region` (có cả `Id`, `Slug`, tọa độ). Simulator dùng `Slug` làm seed, nên giữ đúng tính tất định như prototype. Event dùng `Id`. |
 | 2 | Measurement `{metric, value, source}` không có đơn vị | `MeasurementRecorded.Unit` bắt buộc | Bảng `MetricUnits` (nội bộ Ingestion, **không** đặt vào Contracts). Mỗi metric có **một đơn vị chuẩn**. Adapter phải đổi về đơn vị chuẩn trước khi trả về (§4). |
-| 3 | Store giữ **mọi** nguồn cho một metric, chọn hiển thị theo `PREFERENCE` | Mỗi metric/region/chu kỳ chỉ có **một** event | Ingestion chọn trước theo đúng `PREFERENCE` của `store.js` (§5.3). Nếu publish cả hai nguồn, snapshot của Alert sẽ nhảy qua lại giữa hai giá trị (ví dụ WAQI 160 rồi Open-Meteo 140), và alert `aqi-unhealthy` sẽ raise/resolve liên tục mỗi chu kỳ. Hệ quả: mất "alternatives" mà dashboard prototype có hiển thị (§9.2). |
-| 4 | Thời điểm = `now` của lần poll | `Timestamp` | **`Timestamp` = thời điểm poll** (UTC, chung cho mọi metric của một region trong một chu kỳ), không dùng `current.time` của nguồn. Lý do: air-quality của Open-Meteo cập nhật **mỗi giờ**, còn weather cập nhật mỗi 15 phút. Nếu dùng giờ của nguồn, `aqi` có thể cũ tới ~59 phút, vượt `Alert:ReadingTtl` = 30 phút, khi đó luật composite `respiratory-risk` (aqi + humidity) không bao giờ ghép được. |
+| 3 | Store giữ **mọi** nguồn cho một metric, chọn hiển thị theo `PREFERENCE` | Mỗi metric/region/chu kỳ chỉ có **một** event | Ingestion chọn trước theo đúng `PREFERENCE` của `store.js` (§5.3). Nếu publish cả hai nguồn, snapshot của Alert sẽ nhảy qua lại giữa hai giá trị (ví dụ WAQI 160 rồi Open-Meteo 140), và alert `aqi-unhealthy` sẽ raise/resolve liên tục mỗi chu kỳ. Giá trị được publish là nguồn ưu tiên cao nhất **đã thành công** trong chu kỳ: WAQI lỗi hoặc trạm quá cũ thì `aqi` lấy từ Open-Meteo. `Source` luôn ghi đúng nguồn thật. **Việc hiển thị "nguồn khác" (alternatives) của prototype bị bỏ trong bản thật** (§9.2). |
+| 4 | Thời điểm = `now` của lần poll | `Timestamp` | **`Timestamp` = thời điểm poll** (UTC, chung cho mọi metric của một region trong một chu kỳ), không dùng `current.time` của nguồn. Lý do: air-quality của Open-Meteo cập nhật **mỗi giờ**, còn weather cập nhật mỗi 15 phút. Nếu dùng giờ của nguồn, `aqi` có thể cũ tới ~59 phút, vượt `Alert:ReadingTtl` = 30 phút, khi đó luật composite `respiratory-risk` (aqi + humidity) không bao giờ ghép được. **Hạn chế đã biết:** thời điểm đo thật của nguồn KHÔNG được truyền đi (contract không có field). Để truy vết, giờ quan trắc được log: Open-Meteo `current.time` ở mức Debug, WAQI `time.iso` cùng tên trạm ở mức Information. |
 | 5 | `Ingestor` gọi `store.add` rồi `evaluate` | Publish lên bus | Ingestion **không** đánh giá luật. Đó là việc của Alert.Worker. |
 | 6 | `MODE=simulated\|live` (env) | `Ingestion:Mode` = `Simulated` \| `Live` | Giữ nguyên ngữ nghĩa (§5.4). |
 | 7 | Scenario preset (`pollution-humid`, …) có jitter ±2 % | `Ingestion:Scenario` **tối thiểu** | Chỉ là một region cùng các giá trị cố định, **không jitter**, để kiểm chứng tất định ở Bước 3c (§5.5). Các preset có tên để Phase 2. |
@@ -153,17 +153,28 @@ EnviroWatch.Ingestion.Worker/
 - Map field → metric giống hệt `WEATHER_MAP` / `AIR_MAP`: 4 + 8 = **12 metric**. Noise không có nguồn thật.
 - Chỉ nhận số hữu hạn. `null`, NaN và field thiếu đều bị bỏ qua.
 - **Một endpoint lỗi vẫn trả phần còn lại. Cả hai lỗi thì ném** `DataSourceException`, message chứa cả `weather: …` lẫn `air: …` (giống prototype).
-- **Kiểm tra `current_units`** (bổ sung so với prototype): nếu response có `current_units` mà đơn vị của một field khác đơn vị mong đợi (sau khi chuẩn hóa `μ`→`µ`), metric đó bị **loại** và ghi log Warning. Nhờ vậy nếu Open-Meteo đổi mặc định (ví dụ wind sang m/s), service không âm thầm publish sai số. Không có `current_units` thì chấp nhận. Bước 3a sẽ in ra đơn vị thật để xác nhận bảng mong đợi.
+- **Kiểm tra `current_units`** (bổ sung so với prototype, đã xác nhận):
+  - Nếu response có `current_units` mà đơn vị của một field khác đơn vị mong đợi (sau khi chuẩn hóa `μ`→`µ`), metric đó bị **bỏ** và ghi log Warning. **Không tự quy đổi**; fallback sẽ lấp chỗ trống.
+  - Nhờ vậy nếu Open-Meteo đổi mặc định (ví dụ wind sang m/s), service không âm thầm publish sai số.
+  - Không có `current_units` thì chấp nhận.
+  - Đơn vị mong đợi: `°C`, `%`, `mm`, `km/h`, `USAQI`, `µg/m³` (×6), `""` (uv). Bước 3a sẽ in ra đơn vị thật để xác nhận bảng này.
 
 ### 4.3 `WaqiAdapter` (Name `waqi`, cần token)
 
-- `GET {BaseUrl}/feed/geo:{lat};{lon}/?token=…`. Token **không bao giờ** được ghi vào log: URL trong log và message lỗi phải che token.
+- `GET {BaseUrl}/feed/geo:{lat};{lon}/?token=…`. **Token đi trên query string**, nên có 4 lớp bảo vệ để token không bao giờ xuất hiện trong log, output test, doc hay commit:
+  1. HttpClient tên `waqi` đăng ký với **`RemoveAllLoggers()`**: IHttpClientFactory không gắn logger nào cho client này, nên URL không được log bất kể log level.
+  2. `appsettings.json` đặt `System.Net.Http.HttpClient` = `Warning` (cả `Serilog:MinimumLevel:Override` lẫn `Logging:LogLevel`), áp cho mọi HttpClient.
+  3. Message lỗi chỉ ghi host và mã HTTP, không bao giờ ghi URL. Mọi exception ra khỏi `WaqiAdapter` đi qua `Redact()` (che cả dạng thô lẫn dạng URL-encode thành `***`).
+  4. Log khởi động chỉ ghi `waqiToken=configured|not configured`.
+  - Test `TokenLeakTests` dựng DI thật với log level **Trace**, chạy 3 ca (ok / status error / HTTP 500) và assert token giả không xuất hiện trong bất kỳ dòng log hay status nào. Đã thử gỡ `RemoveAllLoggers()` thì test đỏ cả 3 ca, chứng tỏ test bắt được rò rỉ.
+  - Ở Bước 3, kiểm tra thêm với token thật: chạy trong container rồi đếm số lần token xuất hiện trong log **ngay bên trong container**, chỉ in ra con số. Token không bao giờ bị in hay đọc ra ngoài.
 - Chỉ đăng ký adapter khi `Ingestion:Waqi:Token` khác rỗng. Constructor ném lỗi nếu token rỗng (giống prototype).
 - `status != "ok"` thì ném lỗi kèm `data` (ví dụ `Invalid key`).
 - Lấy `aqi` (chấp nhận cả chuỗi số; `"-"` thì bỏ qua), `iaqi.t.v` → temperature (°C), `iaqi.h.v` → humidity (%), `iaqi.w.v` → wind.
 - **Đổi đơn vị gió: WAQI trả m/s, nhân `3.6` để ra km/h.**
 - Không lấy `iaqi.pm25` / `iaqi.no2` / …: đó là **sub-index**, không phải nồng độ µg/m³ (giống ghi chú trong prototype).
-- *Đề xuất bổ sung:* nếu `data.time.iso` cũ hơn `Ingestion:Waqi:MaxStationAge` (mặc định `03:00:00`), coi như adapter lỗi cho region đó. Trạm WAQI chết có thể trả dữ liệu cũ nhiều ngày, mà ở §2.4 ta gắn timestamp là thời điểm poll, nên dữ liệu cũ sẽ bị dán nhãn mới.
+- **`MaxStationAge`** (đã xác nhận): nếu `data.time.iso` cũ hơn `Ingestion:Waqi:MaxStationAge` (mặc định `03:00:00`, cấu hình được), coi như adapter lỗi cho region đó, và `aqi` rơi về Open-Meteo. Lý do: trạm WAQI chết có thể trả dữ liệu cũ nhiều ngày, mà ở §2.4 ta gắn timestamp là thời điểm poll, nên dữ liệu cũ sẽ bị dán nhãn mới.
+- **Log tên trạm** (`city.name`, `idx`, `time.iso`) ở mức Information mỗi lần gọi thành công, để truy vết.
 
 ### 4.4 `SimulatedAdapter` và `EnvironmentSimulator` (port đầy đủ `simulated.js`)
 
@@ -182,7 +193,7 @@ EnviroWatch.Ingestion.Worker/
 - Hai biến thể:
   - `SimulatedAdapter("simulated")`: đủ 13 metric.
   - `SimulatedAdapter("simulated-noise", only: {noise})`: chỉ ồn, dùng ở chế độ Live.
-- **Test parity**: chạy prototype bằng Node (đã có v24, không cài gì) để sinh bộ giá trị vàng cho vài region/thời điểm, rồi so với C#. Script sinh đặt trong `.tmp/`; dữ liệu vàng nhúng vào file test.
+- **Test parity**: chạy prototype bằng Node (đã có v24, không cài gì) để sinh bộ giá trị vàng cho 5 region × 5 thời điểm, rồi so với C#. Script sinh đặt trong `.tmp/` và đã xóa; dữ liệu vàng nhúng vào `SimulatorTests`. **Kết quả: khớp tuyệt đối cả 25 ca**, nên không cần hạ xuống so khớp có sai số. Simulator chỉ là công cụ dev: nếu sau này sửa simulator làm lệch parity thì được phép đổi test sang "tất định + sai số nhỏ".
 
 ## 5. Lõi thuần: `RegionPoller` (= `Ingestor.pollRegion`)
 
@@ -346,7 +357,21 @@ Nếu một nguồn trả trùng metric, lấy giá trị đầu tiên.
 | 14 | Harness: một cycle → **28 × 13 = 364** `MeasurementRecorded`, mỗi (region, metric) đúng một event, có Unit/Source/Timestamp đúng | mới |
 | 15 | Cycle: một region ném lỗi, 27 region còn lại vẫn publish | mới |
 
-Lệnh: `dotnet build` và `dotnet test` (cả solution). Kết quả thật sẽ được dán vào báo cáo.
+**Kết quả thực tế (Bước 2):** `EnviroWatch.Ingestion.Worker.Tests` có **75 test pass**:
+
+| File test | Số test |
+|---|---|
+| `RegionCatalogTests` | 10 |
+| `OpenMeteoAdapterTests` | 6 |
+| `WaqiAdapterTests` | 7 |
+| `SimulatorTests` | 34 (gồm 25 ca parity với prototype JS và 5 ca làm tròn kiểu JS) |
+| `RegionPollerTests` | 6 |
+| `ScenarioAndOptionsTests` | 5 |
+| `IngestionCycleHarnessTests` | 3 |
+| `TokenLeakTests` | 3 |
+| `SmokeTests` | 1 |
+
+Không test nào gọi mạng thật hay chạm RabbitMQ.
 
 ## 9. Ghi chú, để ngỏ
 
@@ -361,12 +386,13 @@ Lệnh: `dotnet build` và `dotnet test` (cả solution). Kết quả thật s�
 5. **Bước 3c:** override scenario bằng file compose tạm `.tmp/compose.scenario.yml` (`docker compose -f docker-compose.yml -f .tmp/compose.scenario.yml up -d --build --no-deps ingestion-worker`), rồi xóa sau khi xong. Như vậy không sửa `docker-compose.yml` cho mục đích demo.
 6. **Dockerfile của Ingestion** đang có thay đổi **chưa commit** (`runtime:10.0` → `aspnet:10.0`, không phải do tôi). Bước 3b cần thay đổi này vì `Common` có FrameworkReference ASP.NET Core.
 
-## 10. Cần bạn xác nhận
+## 10. Quyết định đã chốt (chủ dự án xác nhận)
 
-1. `Timestamp` = thời điểm poll, không lấy giờ quan trắc của nguồn (§2.4).
-2. Mỗi metric chỉ publish **một** nguồn, chọn theo `PREFERENCE` của prototype (§5.3), chấp nhận mất "alternatives".
-3. Unit của `aqi` / `uv` là `""` (giống prototype), không phải `"AQI"` / `"index"`.
-4. `Ingestion:Mode` mặc định là `Simulated` (giống prototype, không phụ thuộc mạng). Bật Live bằng `INGESTION_MODE=Live`.
-5. Hai bổ sung ngoài prototype: kiểm tra `current_units` (Open-Meteo) và `MaxStationAge` (WAQI).
-6. Đổi `WAQI_API_KEY` → `WAQI_TOKEN` trong `.env.example`. `.env` của bạn tự đổi.
-7. Smoke test 3a dạng CLI `--smoke` thay vì một test xUnit.
+1. `Timestamp` = thời điểm poll. **Hạn chế đã biết:** giờ đo thật của nguồn không được truyền đi; chỉ được log để truy vết (§2.4).
+2. Mỗi metric chỉ publish **một** nguồn: nguồn ưu tiên cao nhất **đã thành công** trong chu kỳ. `Source` luôn là nguồn thật. Bỏ "alternatives" của prototype (§5.3).
+3. Unit của `aqi` / `uv` là chuỗi rỗng `""`, **không phải null**.
+4. `Ingestion:Mode` mặc định là `Simulated`. Bật Live bằng `INGESTION_MODE=Live` (đã ghi trong `.env.example`).
+5. Kiểm tra `current_units` (đơn vị lệch → bỏ metric, log Warning, để fallback lấp, không tự quy đổi). `Ingestion:Waqi:MaxStationAge` mặc định 3 giờ, cấu hình được. Log tên trạm WAQI.
+6. Đổi thành `WAQI_TOKEN` trong `.env.example`. Chủ dự án tự sửa `.env`. **Tuyệt đối không đọc, in hay copy nội dung `.env`**; chỉ được kiểm tra có/không.
+7. Smoke test là CLI `--smoke <slug>`: chỉ in kết quả, không publish, không kết nối RabbitMQ.
+8. Token WAQI không bao giờ xuất hiện trong log, output test, doc hay commit (§4.3, 4 lớp bảo vệ + `TokenLeakTests`).
