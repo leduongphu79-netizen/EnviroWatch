@@ -35,29 +35,20 @@ public class WaqiAdapterTests
         public Dictionary<string, double> By => Result.Measurements.ToDictionary(m => m.Metric, m => m.Value);
     }
 
+    /// <summary>
+    /// WAQI CHỈ cung cấp aqi (quyết định P1 sau smoke 3a — WAQI Bangkok báo 0 °C): nhiệt độ / độ ẩm / gió
+    /// của trạm (iaqi.t/h/w) bị bỏ qua dù có trong response.
+    /// </summary>
     [Fact]
-    public void Parses_station_data_and_converts_wind_from_m_per_s_to_km_per_h()
+    public void Parses_only_aqi_and_ignores_station_weather()
     {
-        var r = Parse($$"""{ "status": "ok", "data": { "aqi": 120, "idx": 1583, {{HanoiCity}}, "iaqi": { "t": { "v": 30 }, "h": { "v": 70 }, "w": { "v": 2 } } } }""");
+        var r = Parse($$"""{ "status": "ok", "data": { "aqi": 120, "idx": 1583, {{HanoiCity}}, "iaqi": { "t": { "v": 0 }, "h": { "v": 70 }, "w": { "v": 3.3 } } } }""");
 
-        Assert.Equal(120, r.By["aqi"]);
-        Assert.Equal(30, r.By["temperature"]);
-        Assert.Equal(70, r.By["humidity"]);
-        Assert.Equal(7.2, r.By["wind"]);
-        Assert.Equal(4, r.Result.Measurements.Count);
-        Assert.All(r.Result.Measurements, m => Assert.Equal(Sources.Waqi, m.Source));
+        var m = Assert.Single(r.Result.Measurements);
+        Assert.Equal(("aqi", 120.0, Sources.Waqi), (m.Metric, m.Value, m.Source));
         Assert.Equal("Hanoi US Embassy", r.Result.StationName);
         Assert.Equal("1583", r.Result.StationIdx);
         Assert.Equal(0, r.Result.DistanceKm, precision: 6);
-    }
-
-    /// <summary>Giá trị thật từ smoke test Bangkok: 3.3 m/s × 3.6 = 11.879999999999999 trong double → làm tròn 2 số.</summary>
-    [Fact]
-    public void Converted_wind_is_rounded_to_metric_decimals_plus_one()
-    {
-        var r = Parse($$"""{ "status": "ok", "data": { {{HanoiCity}}, "iaqi": { "w": { "v": 3.3 } } } }""");
-
-        Assert.Equal(11.88, r.By["wind"]);
     }
 
     [Fact]

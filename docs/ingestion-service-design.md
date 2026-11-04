@@ -170,8 +170,11 @@ EnviroWatch.Ingestion.Worker/
   - Ở Bước 3, kiểm tra thêm với token thật: chạy trong container rồi đếm số lần token xuất hiện trong log **ngay bên trong container**, chỉ in ra con số. Token không bao giờ bị in hay đọc ra ngoài.
 - Chỉ đăng ký adapter khi `Ingestion:Waqi:Token` khác rỗng. Constructor ném lỗi nếu token rỗng (giống prototype).
 - `status != "ok"` thì ném lỗi kèm `data` (ví dụ `Invalid key`).
-- Lấy `aqi` (chấp nhận cả chuỗi số; `"-"` thì bỏ qua), `iaqi.t.v` → temperature (°C), `iaqi.h.v` → humidity (%), `iaqi.w.v` → wind.
-- **Đổi đơn vị gió: WAQI trả m/s, nhân `3.6` để ra km/h**, rồi làm tròn đến số thập phân của metric + 1 (2 chữ số, giống simulator). Ví dụ 3.3 m/s → `11.88`, không phải `11.879999999999999`.
+- **WAQI CHỈ cung cấp `aqi`** (chấp nhận cả chuỗi số; `"-"` thì bỏ qua). Đây là quyết định P1 sau smoke 3a, **khác prototype**:
+  - Nhiệt độ / độ ẩm / gió của trạm (`iaqi.t` / `iaqi.h` / `iaqi.w`) **không được dùng**, dù có trong response.
+  - **Lý do: trạm WAQI Bangkok báo 0 °C trong khi Open-Meteo báo 27,7 °C.** Ba metric này xếp sau Open-Meteo, nên chỉ được chọn đúng lúc Open-Meteo lỗi, mà đó cũng là lúc không có gì để kiểm chứng cảm biến trạm. 0 °C lại nằm trong khoảng hợp lệ (§5.6), nên range check không chặn được.
+  - Bỏ hẳn thì khi Open-Meteo lỗi, nguồn dự phòng lấp với nhãn `simulated-fallback` rõ ràng, thay vì một số đo thật nhưng hỏng mang nhãn `waqi`.
+  - Code đổi gió m/s → km/h (×3,6) và test của nó đã xóa cùng, không để code chết.
 - **`MaxStationDistanceKm`** (thêm sau smoke 3a): `feed/geo:` trả trạm gần nhất **còn số liệu**, có thể ở nước khác. Smoke 3a cho HCMC nhận trạm ở **Ubon Ratchathani, Thái Lan**, cách khoảng 530 km.
   - Tính khoảng cách haversine giữa `data.city.geo` (`[lat, lon]`) và tọa độ region.
   - Trạm xa hơn `Ingestion:Waqi:MaxStationDistanceKm` (mặc định **50 km**, cấu hình được), hoặc **thiếu/hỏng `city.geo`**, bị coi là lỗi nguồn. Khi đó `aqi` rơi về Open-Meteo.
@@ -305,21 +308,18 @@ Nếu một nguồn trả trùng metric, lấy giá trị đầu tiên.
 
 Test đảm bảo simulator (28 region × 48 thời điểm trong ngày) không bao giờ bị loại oan.
 
-**GIỚI HẠN ĐÃ BIẾT — giá trị sai nhưng nằm trong khoảng.** Ca thật từ smoke 3a: trạm WAQI Bangkok báo **0 °C** (Open-Meteo: 27,7 °C). 0 °C nằm trong −60..60, nên range check **không** chặn được.
+**Giá trị sai nhưng nằm trong khoảng — range check không chặn được.** Ca thật từ smoke 3a: trạm WAQI Bangkok báo **0 °C** (Open-Meteo: 27,7 °C). 0 °C nằm trong −60..60.
 
-| Tình huống | Kết quả | Nhờ đâu |
-|---|---|---|
-| Open-Meteo sống | 0 °C **không** được publish | **Chỉ nhờ ưu tiên nguồn** (open-meteo xếp trên waqi cho temperature) |
-| Open-Meteo lỗi | 0 °C **được publish** với `source=waqi` | waqi xếp trên `simulated-fallback`. Test `Known_limitation_…` ghi lại hành vi này |
-| Open-Meteo lỗi, WAQI báo giá trị **ngoài khoảng** (ví dụ 85 °C) | Bị bỏ, fallback lấp với `source=simulated-fallback` | Range check |
+- **Đã xử lý bằng P1 (chủ dự án duyệt): WAQI chỉ cung cấp `aqi`** (§4.3).
+- Phương án loại khi lệch nhiều so với Open-Meteo bị bác, vì đúng lúc cần chặn thì Open-Meteo đã lỗi, không còn gì để so.
 
-**Đề xuất chặn ca "Open-Meteo lỗi" — CHƯA LÀM, chờ duyệt:**
-- **(P1, khuyến nghị) WAQI chỉ cung cấp `aqi`**, bỏ `temperature` / `humidity` / `wind` của WAQI.
-  - Ba metric này chỉ có tác dụng đúng lúc Open-Meteo lỗi, và đó cũng là lúc không có gì để đối chiếu cảm biến trạm. Prototype cũng chọn WAQI chủ yếu vì AQI.
-  - Khi đó Open-Meteo lỗi → fallback lấp với nhãn `simulated-fallback` rõ ràng, thay vì một số đo thật nhưng hỏng mang nhãn `waqi`.
-  - Đổi rất nhỏ: bỏ 3 dòng `Push` và cập nhật test.
-- *(P2)* Giữ ba metric đó nhưng loại khi lệch quá X so với giá trị Open-Meteo **của chu kỳ trước**. Cách này cần giữ trạng thái giữa các chu kỳ, nên phức tạp hơn mà vẫn hở khi Open-Meteo lỗi lâu.
-- Cách "loại nhiệt độ WAQI khi lệch nhiều so với Open-Meteo" **không** chặn được ca này: đúng lúc cần chặn thì Open-Meteo đã lỗi, không còn gì để so.
+| Tình huống | Kết quả | Nhờ đâu | Test |
+|---|---|---|---|
+| Open-Meteo sống | Nhiệt độ từ Open-Meteo, 0 °C của trạm không được publish | P1 (và ưu tiên nguồn) | `Bangkok_waqi_zero_celsius_is_not_published_while_open_meteo_is_up` |
+| Open-Meteo lỗi | Nhiệt độ / độ ẩm / gió từ nguồn dự phòng (`simulated-fallback`); `aqi` vẫn từ WAQI | **P1** | `Bangkok_waqi_zero_celsius_is_never_published_temperature_comes_from_fallback_when_open_meteo_is_down` |
+| Open-Meteo lỗi, WAQI báo `aqi` **ngoài khoảng** (ví dụ 1.200) | Bị bỏ, fallback lấp với `source=simulated-fallback` | Range check | `When_open_meteo_fails_an_out_of_range_waqi_aqi_is_replaced_by_the_fallback_not_published` |
+
+**Giới hạn còn lại:** một `aqi` sai nhưng nằm trong 0..999 của một trạm WAQI gần, mới cập nhật, vẫn được ưu tiên hơn Open-Meteo. Chưa có cơ chế đối chiếu chéo cho `aqi`.
 
 ## 6. `BackgroundService` và cấu hình
 
@@ -392,7 +392,7 @@ Test đảm bảo simulator (28 region × 48 thời điểm trong ngày) không 
 | 1 | Open-Meteo map đủ **12 metric**, đúng giá trị | `OpenMeteoAdapter maps weather + air-quality fields` |
 | 2 | Air 500 → chỉ còn metric weather; cả hai lỗi → ném, message chứa `weather` và `air` | `survives one endpoint failing, throws if both fail` |
 | 3 | Open-Meteo: `current_units` sai → loại metric; `μg/m³` được chuẩn hóa thành `µg/m³` | mới |
-| 4 | WAQI parse aqi/t/h/w, **gió 2 m/s → 7.2 km/h**; `status:error` → ném kèm `Invalid key`; token rỗng → ném; `aqi:"-"` → bỏ qua | `WaqiAdapter parses station data…` |
+| 4 | WAQI parse **chỉ aqi** (bỏ qua iaqi.t/h/w — P1); `status:error` → ném kèm `Invalid key`; token rỗng → ném; `aqi:"-"` → bỏ qua | `WaqiAdapter parses station data…` (đã đổi: prototype lấy cả t/h/w) |
 | 5 | WAQI: trạm cũ hơn `MaxStationAge` → ném; token không xuất hiện trong message lỗi | mới |
 | 6 | `pm25ToAqi` theo các breakpoint EPA (0→0, 9→50, 35.4→100, 55.5→151, 98→181) | `pm25ToAqi follows EPA breakpoints` |
 | 7 | Simulator tất định, đủ 13 metric đúng thứ tự, \|aqi − pm25ToAqi(pm25)\| ≤ 1 | `simulator is deterministic…` |
@@ -405,17 +405,17 @@ Test đảm bảo simulator (28 region × 48 thời điểm trong ngày) không 
 | 14 | Harness: một cycle → **28 × 13 = 364** `MeasurementRecorded`, mỗi (region, metric) đúng một event, có Unit/Source/Timestamp đúng | mới |
 | 15 | Cycle: một region ném lỗi, 27 region còn lại vẫn publish | mới |
 
-**Kết quả thực tế (Bước 2 + bổ sung sau smoke 3a):** `EnviroWatch.Ingestion.Worker.Tests` có **107 test pass**:
+**Kết quả thực tế (Bước 2 + bổ sung sau smoke 3a):** `EnviroWatch.Ingestion.Worker.Tests` có **106 test pass** (sau P1: bỏ test làm tròn gió WAQI):
 
 | File test | Số test |
 |---|---|
 | `RegionCatalogTests` | 10 |
 | `OpenMeteoAdapterTests` | 6 |
-| `WaqiAdapterTests` | 14 (gồm khoảng cách trạm: HCMC↔Ubon Ratchathani bị loại, trạm 10 km được nhận, thiếu geo bị loại ×3) |
+| `WaqiAdapterTests` | 13 (chỉ aqi; gồm khoảng cách trạm: HCMC↔Ubon Ratchathani bị loại, trạm 10 km được nhận, thiếu geo bị loại ×3) |
 | `SimulatorTests` | 34 (gồm 25 ca parity với prototype JS và 5 ca làm tròn kiểu JS) |
 | `RegionPollerTests` | 6 |
 | `ScenarioAndOptionsTests` | 5 |
-| `MetricRangeTests` | 25 (khoảng hợp lệ, ca Bangkok 0 °C, giới hạn đã biết) |
+| `MetricRangeTests` | 25 (khoảng hợp lệ; ca Bangkok 0 °C với WaqiAdapter thật, Open-Meteo sống và lỗi) |
 | `IngestionCycleHarnessTests` | 3 |
 | `TokenLeakTests` | 3 |
 | `SmokeTests` | 1 |
@@ -445,3 +445,5 @@ Không test nào gọi mạng thật hay chạm RabbitMQ.
 6. Tên biến `.env` của token WAQI là **`WAQI_API_KEY`** (giữ theo `.env` thật; compose ánh xạ sang `Ingestion__Waqi__Token`). `.env.example` dùng cùng tên. **Tuyệt đối không đọc, in hay copy nội dung `.env`**; chỉ được kiểm tra có/không.
 7. Smoke test là CLI `--smoke <slug>`: chỉ in kết quả, không publish, không kết nối RabbitMQ.
 8. Token WAQI không bao giờ xuất hiện trong log, output test, doc hay commit (§4.3, 4 lớp bảo vệ + `TokenLeakTests`).
+9. (Sau smoke 3a) Trạm WAQI phải cách region ≤ `Ingestion:Waqi:MaxStationDistanceKm` (mặc định 50 km) và có `city.geo`. Mọi nguồn qua khoảng hợp lệ `MetricRanges` trước khi chọn nguồn (§5.6).
+10. (P1) **WAQI chỉ cung cấp `aqi`**; nhiệt độ / độ ẩm / gió của trạm bị bỏ (lý do: Bangkok báo 0 °C, §4.3).

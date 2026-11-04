@@ -7,7 +7,7 @@ namespace EnviroWatch.Ingestion.Worker.Domain;
 /// </summary>
 /// <remarks>
 /// Quy ước: adapter trả giá trị ở <b>đơn vị chuẩn</b> (<see cref="MetricUnits"/>), tự quy đổi nếu
-/// nguồn dùng đơn vị khác (WAQI: gió m/s → km/h). Lỗi thì ném — <see cref="RegionPoller"/> cô lập.
+/// nguồn dùng đơn vị khác (hoặc yêu cầu đúng đơn vị, như Open-Meteo <c>wind_speed_unit=kmh</c>). Lỗi thì ném — <see cref="RegionPoller"/> cô lập.
 /// </remarks>
 public interface IDataSourceAdapter
 {

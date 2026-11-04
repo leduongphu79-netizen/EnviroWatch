@@ -18,7 +18,7 @@ public static class SmokeRunner
         new Dictionary<string, IReadOnlyList<string>>
         {
             [Sources.OpenMeteo] = OpenMeteoAdapter.WeatherFields.Concat(OpenMeteoAdapter.AirFields).Select(f => f.Metric).ToList(),
-            [Sources.Waqi] = [EnviroMetrics.Aqi, EnviroMetrics.Temperature, EnviroMetrics.Humidity, EnviroMetrics.Wind],
+            [Sources.Waqi] = [EnviroMetrics.Aqi], // WAQI chỉ cung cấp aqi (design doc §4.3)
             [Sources.SimulatedNoise] = [EnviroMetrics.Noise],
         };
 

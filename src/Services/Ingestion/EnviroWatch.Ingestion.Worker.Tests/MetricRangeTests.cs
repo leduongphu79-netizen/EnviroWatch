@@ -60,78 +60,87 @@ public class MetricRangeTests
     [Fact]
     public async Task Out_of_range_values_are_dropped_before_priority_so_the_next_source_wins()
     {
-        // WAQI báo nhiệt độ 85 °C (phi lý) và độ ẩm 140 %: bị bỏ → aqi vẫn từ WAQI, temp/humidity lấy Open-Meteo.
+        // Open-Meteo báo nhiệt độ 85 °C (phi lý) và độ ẩm 140 %: bị bỏ → nguồn xếp kế tiếp (simulated) thắng.
         var poller = new RegionPoller(
         [
-            new FixedAdapter(Sources.Waqi, ("aqi", 59), ("temperature", 85), ("humidity", 140)),
-            new FixedAdapter(Sources.OpenMeteo, ("aqi", 70), ("temperature", 27.7), ("humidity", 81)),
+            new FixedAdapter(Sources.OpenMeteo, ("aqi", 70), ("temperature", 85), ("humidity", 140)),
+            new FixedAdapter(Sources.Simulated, ("temperature", 27.7), ("humidity", 81)),
         ], fallbackEnabled: false, scenario: null);
 
         var result = await poller.PollAsync(Bangkok, Now, CancellationToken.None);
         var by = result.Selected.ToDictionary(m => m.Metric);
 
-        Assert.Equal((59.0, Sources.Waqi), (by["aqi"].Value, by["aqi"].Source));
-        Assert.Equal((27.7, Sources.OpenMeteo), (by["temperature"].Value, by["temperature"].Source));
-        Assert.Equal((81.0, Sources.OpenMeteo), (by["humidity"].Value, by["humidity"].Source));
+        Assert.Equal((70.0, Sources.OpenMeteo), (by["aqi"].Value, by["aqi"].Source));
+        Assert.Equal((27.7, Sources.Simulated), (by["temperature"].Value, by["temperature"].Source));
+        Assert.Equal((81.0, Sources.Simulated), (by["humidity"].Value, by["humidity"].Source));
         Assert.Equal(
-            [("temperature", 85.0, Sources.Waqi), ("humidity", 140.0, Sources.Waqi)],
+            [("temperature", 85.0, Sources.OpenMeteo), ("humidity", 140.0, Sources.OpenMeteo)],
             result.Rejected.Select(r => (r.Metric, r.Value, r.Source)));
-        Assert.Equal(1, result.Statuses[0].Count); // WAQI chỉ còn 1 metric hợp lệ
+        Assert.Equal(1, result.Statuses[0].Count); // Open-Meteo chỉ còn 1 metric hợp lệ
     }
 
     [Fact]
-    public async Task When_open_meteo_fails_an_out_of_range_waqi_value_is_replaced_by_the_fallback_not_published()
+    public async Task When_open_meteo_fails_an_out_of_range_waqi_aqi_is_replaced_by_the_fallback_not_published()
     {
         var poller = new RegionPoller(
         [
             new BrokenAdapter(Sources.OpenMeteo),
-            new FixedAdapter(Sources.Waqi, ("aqi", 59), ("temperature", 85)),
+            new FixedAdapter(Sources.Waqi, ("aqi", 1200)),
         ], fallbackEnabled: true, scenario: null);
 
         var result = await poller.PollAsync(Bangkok, Now, CancellationToken.None);
-        var temp = result.Selected.Single(m => m.Metric == EnviroMetrics.Temperature);
+        var aqi = result.Selected.Single(m => m.Metric == EnviroMetrics.Aqi);
 
-        Assert.Equal(Sources.SimulatedFallback, temp.Source); // đúng nhãn fallback, không phải "waqi"
-        Assert.NotEqual(85, temp.Value);
-        Assert.Contains(result.Rejected, r => r.Metric == EnviroMetrics.Temperature && r.Value == 85);
-        Assert.Equal((59.0, Sources.Waqi), (result.Selected.Single(m => m.Metric == "aqi").Value, result.Selected.Single(m => m.Metric == "aqi").Source));
+        Assert.Equal(Sources.SimulatedFallback, aqi.Source); // đúng nhãn fallback, không phải "waqi"
+        Assert.NotEqual(1200, aqi.Value);
+        Assert.Contains(result.Rejected, r => r.Metric == EnviroMetrics.Aqi && r.Value == 1200);
     }
 
-    /// <summary>Ca Bangkok khi Open-Meteo SỐNG: 0 °C của WAQI không được publish nhờ ưu tiên nguồn.</summary>
+    /// <summary>Response WAQI thật của Bangkok trong smoke 3a (rút gọn): aqi 59, trạm báo t = 0 °C.</summary>
+    private const string BangkokWaqiBody =
+        """{ "status": "ok", "data": { "aqi": 59, "idx": 5773, "city": { "name": "Bangkok", "geo": [13.7563, 100.5018] }, "iaqi": { "t": { "v": 0 }, "h": { "v": 83 }, "w": { "v": 3.3 } } } }""";
+
+    private static Adapters.WaqiAdapter BangkokWaqi() =>
+        new(new StubHttpClientFactory(new StubHttpMessageHandler(_ => StubHttpMessageHandler.Json(BangkokWaqiBody))),
+            new WaqiOptions { Token = "fake-test-token" });
+
+    /// <summary>Ca Bangkok khi Open-Meteo SỐNG: nhiệt độ từ Open-Meteo; WAQI chỉ góp aqi.</summary>
     [Fact]
     public async Task Bangkok_waqi_zero_celsius_is_not_published_while_open_meteo_is_up()
     {
         var poller = new RegionPoller(
         [
-            new FixedAdapter(Sources.OpenMeteo, ("temperature", 27.7), ("humidity", 81)),
-            new FixedAdapter(Sources.Waqi, ("aqi", 59), ("temperature", 0), ("humidity", 83)),
+            new FixedAdapter(Sources.OpenMeteo, ("aqi", 70), ("temperature", 27.7), ("humidity", 81)),
+            BangkokWaqi(),
         ], fallbackEnabled: true, scenario: null);
 
         var result = await poller.PollAsync(Bangkok, Now, CancellationToken.None);
-        var temp = result.Selected.Single(m => m.Metric == EnviroMetrics.Temperature);
+        var by = result.Selected.ToDictionary(m => m.Metric);
 
-        Assert.Equal((27.7, Sources.OpenMeteo), (temp.Value, temp.Source));
-        Assert.Empty(result.Rejected); // 0 °C nằm TRONG khoảng hợp lệ — không phải range check chặn
+        Assert.Equal((27.7, Sources.OpenMeteo), (by["temperature"].Value, by["temperature"].Source));
+        Assert.Equal((59.0, Sources.Waqi), (by["aqi"].Value, by["aqi"].Source));
+        Assert.DoesNotContain(result.Selected, m => m.Value == 0 && m.Metric == EnviroMetrics.Temperature);
     }
 
     /// <summary>
-    /// GIỚI HẠN ĐÃ BIẾT (design doc §5.6): khi Open-Meteo LỖI, 0 °C của WAQI nằm trong khoảng hợp lệ và
-    /// WAQI xếp trên simulated-fallback, nên NÓ ĐƯỢC PUBLISH. Test này ghi lại hành vi hiện tại; nếu chủ dự
-    /// án duyệt cách chặn (đề xuất trong doc), đảo assert này.
+    /// Quyết định P1 (WAQI chỉ cung cấp aqi): khi Open-Meteo LỖI, 0 °C của trạm WAQI Bangkok KHÔNG được
+    /// publish — nhiệt độ (và độ ẩm, gió) lấy từ nguồn dự phòng với nhãn simulated-fallback; aqi vẫn từ WAQI.
     /// </summary>
     [Fact]
-    public async Task Known_limitation_bangkok_waqi_zero_celsius_is_published_when_open_meteo_is_down()
+    public async Task Bangkok_waqi_zero_celsius_is_never_published_temperature_comes_from_fallback_when_open_meteo_is_down()
     {
-        var poller = new RegionPoller(
-        [
-            new BrokenAdapter(Sources.OpenMeteo),
-            new FixedAdapter(Sources.Waqi, ("aqi", 59), ("temperature", 0), ("humidity", 83)),
-        ], fallbackEnabled: true, scenario: null);
+        var poller = new RegionPoller([new BrokenAdapter(Sources.OpenMeteo), BangkokWaqi()],
+            fallbackEnabled: true, scenario: null);
 
         var result = await poller.PollAsync(Bangkok, Now, CancellationToken.None);
-        var temp = result.Selected.Single(m => m.Metric == EnviroMetrics.Temperature);
+        var by = result.Selected.ToDictionary(m => m.Metric);
 
-        Assert.Equal((0.0, Sources.Waqi), (temp.Value, temp.Source));
+        Assert.Equal(Sources.SimulatedFallback, by["temperature"].Source);
+        Assert.NotEqual(0, by["temperature"].Value);
+        Assert.Equal(Sources.SimulatedFallback, by["humidity"].Source);
+        Assert.Equal(Sources.SimulatedFallback, by["wind"].Source);
+        Assert.Equal((59.0, Sources.Waqi), (by["aqi"].Value, by["aqi"].Source));
+        Assert.DoesNotContain(result.Selected, m => m.Source == Sources.Waqi && m.Metric != EnviroMetrics.Aqi);
     }
 
     [Fact]

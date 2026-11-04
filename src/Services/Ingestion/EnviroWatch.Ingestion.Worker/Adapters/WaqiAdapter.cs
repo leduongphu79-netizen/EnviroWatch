@@ -3,7 +3,6 @@ using System.Text.Json;
 using EnviroWatch.Contracts.Metrics;
 using EnviroWatch.Contracts.Regions;
 using EnviroWatch.Ingestion.Worker.Domain;
-using EnviroWatch.Ingestion.Worker.Domain.Simulation;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -11,7 +10,7 @@ namespace EnviroWatch.Ingestion.Worker.Adapters;
 
 /// <summary>
 /// WAQI (trạm quan trắc thật, cần token) — port <c>prototype/src/adapters/waqi.js</c>.
-/// Chỉ lấy AQI tổng + nhiệt độ / độ ẩm / gió; gió đổi m/s → km/h.
+/// <b>Chỉ cung cấp AQI tổng</b> (khác prototype: bỏ nhiệt độ / độ ẩm / gió của trạm — xem design doc §4.3).
 /// </summary>
 /// <remarks>
 /// <b>Token đi trên query string</b> nên: (1) HttpClient <c>waqi</c> đăng ký với <c>RemoveAllLoggers()</c> —
@@ -155,23 +154,14 @@ public sealed class WaqiAdapter : IDataSourceAdapter
                 $"WAQI station '{stationName ?? "?"}' data is stale: observed {at:O}, older than {maxStationAge}");
         }
 
+        // CHỈ lấy aqi. Nhiệt độ / độ ẩm / gió của trạm (iaqi.t/h/w) KHÔNG dùng: chúng chỉ được chọn đúng
+        // lúc Open-Meteo lỗi — cũng là lúc không có gì để kiểm chứng cảm biến trạm (smoke 3a: WAQI Bangkok
+        // báo 0 °C khi Open-Meteo là 27,7 °C). Khi đó fallback lấp, nhãn simulated-fallback rõ ràng.
         var result = new List<RawMeasurement>();
-
-        void Push(string metric, double? value)
+        if (ReadAqi(data) is { } aqi && double.IsFinite(aqi))
         {
-            if (value is { } v && double.IsFinite(v))
-            {
-                result.Add(new RawMeasurement(metric, v, Sources.Waqi));
-            }
+            result.Add(new RawMeasurement(EnviroMetrics.Aqi, aqi, Sources.Waqi));
         }
-
-        Push(EnviroMetrics.Aqi, ReadAqi(data));
-        Push(EnviroMetrics.Temperature, ReadIaqi(data, "t"));
-        Push(EnviroMetrics.Humidity, ReadIaqi(data, "h"));
-        var windMs = ReadIaqi(data, "w");
-        // m/s → km/h, làm tròn decimals+1 như simulator (tránh 11.879999999999999). null giữ nguyên null.
-        Push(EnviroMetrics.Wind,
-            windMs is { } w ? JsMath.Round(w * 3.6, MetricUnits.DecimalsOf(EnviroMetrics.Wind) + 1) : null);
 
         return new ParseResult(result, stationName, stationIdx, observedAt, distanceKm);
     }
@@ -221,11 +211,4 @@ public sealed class WaqiAdapter : IDataSourceAdapter
             _ => null,
         };
     }
-
-    private static double? ReadIaqi(JsonElement data, string key) =>
-        data.TryGetProperty("iaqi", out var iaqi) && iaqi.ValueKind == JsonValueKind.Object &&
-        iaqi.TryGetProperty(key, out var entry) && entry.ValueKind == JsonValueKind.Object &&
-        entry.TryGetProperty("v", out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d)
-            ? d
-            : null;
 }
