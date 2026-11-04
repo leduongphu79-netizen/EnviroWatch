@@ -1,5 +1,6 @@
 using EnviroWatch.Alert.Worker.Data;
 using EnviroWatch.Alert.Worker.Domain;
+using EnviroWatch.Alert.Worker.Tests.Infrastructure;
 using EnviroWatch.Contracts.Metrics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -8,23 +9,27 @@ using Microsoft.Extensions.Options;
 namespace EnviroWatch.Alert.Worker.Tests;
 
 /// <summary>
-/// Test lớp EF Core trên Postgres THẬT (container <c>envirowatch-postgres</c> của docker-compose.yml,
-/// database <c>alert_db</c>). Dùng RegionId random nên không đụng dữ liệu của service đang chạy,
-/// và dọn sạch dòng của mình ở cuối.
+/// Test lớp EF Core trên Postgres THẬT (container <c>envirowatch-postgres</c> của docker-compose.yml),
+/// trên một database RIÊNG <c>alert_test_&lt;guid&gt;</c> do <see cref="PostgresTestDatabase"/> tạo mới mỗi
+/// lần chạy và DROP khi xong — KHÔNG đụng <c>alert_db</c> của alert-worker (QUY TẮC 4). Mỗi test vẫn dùng
+/// RegionId random và dọn dòng của mình để các test trong cùng lần chạy độc lập với nhau.
 /// </summary>
 [Collection("postgres")]
 public class PostgresAlertStoreTests : IAsyncLifetime
 {
-    private const string ConnectionString =
-        "Host=localhost;Port=5432;Database=alert_db;Username=postgres;Password=postgres";
-
     private static readonly DateTimeOffset T0 = new(2026, 11, 1, 5, 0, 0, TimeSpan.Zero);
 
+    private readonly string _connectionString;
     private readonly Guid _region = Guid.NewGuid();
     private readonly AlertOptions _options = new();
 
+    public PostgresAlertStoreTests(PostgresTestDatabase database)
+    {
+        _connectionString = database.ConnectionString;
+    }
+
     private AlertDbContext NewContext() =>
-        new(new DbContextOptionsBuilder<AlertDbContext>().UseNpgsql(ConnectionString).Options);
+        new(new DbContextOptionsBuilder<AlertDbContext>().UseNpgsql(_connectionString).Options);
 
     public async Task InitializeAsync()
     {

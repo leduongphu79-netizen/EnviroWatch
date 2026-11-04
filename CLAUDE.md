@@ -309,9 +309,16 @@ Thiết kế đầy đủ: `docs/alert-service-design.md`. Nguồn tham chiếu 
 - **Resolve chưa có event trên bus:** contract không có `AlertResolved`, nên khi alert hết điều
   kiện service chỉ ghi `alert_events(type='resolved')` + log. Muốn Notification gửi mail "đã hết
   cảnh báo" thì phải thêm record vào `EnviroWatch.Contracts` — xem §9.1 của design doc.
-- **Chạy integration test:** phải `docker compose stop alert-worker` trước. Nếu container đang
-  chạy, nó cũng subscribe exchange `MeasurementRecorded` nên mỗi message bị xử lý hai lần và các
-  assert "chỉ MỘT alert" sẽ đỏ.
+- **Chạy integration test:** cần `postgres` + `rabbitmq` đang chạy (`docker compose up -d postgres rabbitmq`).
+  **Không cần dừng alert-worker** — test được cô lập hoàn toàn khỏi service đang chạy (QUY TẮC 4):
+  - Postgres: `PostgresTestDatabase` tạo database riêng `alert_test_<guid>` mỗi lần chạy (kèm bảng
+    `"SchemaMarkers"` để tái hiện tình huống Phase 0), `DROP ... WITH (FORCE)` khi xong. Không bao giờ
+    dùng `alert_db`.
+  - RabbitMQ: `RabbitMqTestVirtualHost` tạo vhost riêng `envirowatch-test-<guid>` qua Management API
+    (cổng 15672) và xóa khi xong, nên exchange `MeasurementRecorded`/`AlertTriggered` của test không
+    trùng với vhost `/` của alert-worker.
+  - Đã kiểm chứng: 68/68 cả khi alert-worker đang chạy lẫn đang dừng; `alert_db` không đổi, không còn
+    database/vhost/queue test nào sau khi chạy.
 
 ## Lưu ý khi build Docker
 

@@ -1,6 +1,7 @@
 using EnviroWatch.Alert.Worker.Domain;
 using EnviroWatch.Alert.Worker.Domain.InMemory;
 using EnviroWatch.Alert.Worker.Messaging;
+using EnviroWatch.Alert.Worker.Tests.Infrastructure;
 using EnviroWatch.Contracts.Events;
 using EnviroWatch.Contracts.Metrics;
 using MassTransit;
@@ -14,19 +15,27 @@ namespace EnviroWatch.Alert.Worker.Tests;
 /// docker-compose.yml). Dùng store in-memory để không cần Postgres.
 /// </summary>
 /// <remarks>
-/// Mỗi lần chạy sinh một hậu tố queue riêng để không đụng vào endpoint của service đang chạy,
-/// và các queue tạm này tự xóa khi bus đóng (AutoDelete).
+/// Chạy trong virtual host RIÊNG (<see cref="RabbitMqTestVirtualHost"/>, tạo mới mỗi lần chạy và xóa khi
+/// xong) nên exchange <c>MeasurementRecorded</c>/<c>AlertTriggered</c> của test tách hẳn khỏi vhost <c>/</c>
+/// mà alert-worker đang dùng — chạy được cả khi container đang chạy (QUY TẮC 4). Queue vẫn có hậu tố
+/// riêng + AutoDelete.
 /// </remarks>
 [Collection("rabbitmq")]
 public class RabbitMqAlertFlowTests : IAsyncLifetime
 {
-    private const string Host = "localhost";
-    private const string User = "guest";
-    private const string Pass = "guest";
+    private const string Host = RabbitMqTestVirtualHost.Host;
+    private const string User = RabbitMqTestVirtualHost.User;
+    private const string Pass = RabbitMqTestVirtualHost.Pass;
 
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(20);
 
+    private readonly string _virtualHost;
     private readonly string _suffix = $"test-{Guid.NewGuid():N}"[..16];
+
+    public RabbitMqAlertFlowTests(RabbitMqTestVirtualHost vhost)
+    {
+        _virtualHost = vhost.VirtualHost;
+    }
     private readonly InMemoryActiveAlertStore _alerts = new();
     private readonly AlertOptions _options = new();
     private readonly CollectedMessages _collected = new();
@@ -62,7 +71,7 @@ public class RabbitMqAlertFlowTests : IAsyncLifetime
 
             x.UsingRabbitMq((ctx, cfg) =>
             {
-                cfg.Host(Host, "/", h =>
+                cfg.Host(Host, _virtualHost, h =>
                 {
                     h.Username(User);
                     h.Password(Pass);
