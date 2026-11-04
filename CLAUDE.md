@@ -146,7 +146,7 @@ scripts/init-db/init-multiple-dbs.sh   # tạo 4 database khi Postgres khởi đ
 docs/
 src/
   BuildingBlocks/
-    EnviroWatch.Contracts/       # 3 event records + EnviroMetrics
+    EnviroWatch.Contracts/       # 3 event records + EnviroMetrics + RegionCatalog
     EnviroWatch.Common/          # Serilog, health check, exception middleware
   Gateway/
     EnviroWatch.Gateway/         # YARP, port 5000
@@ -231,6 +231,30 @@ public record CompositeAlertTriggered(
     IReadOnlyList<CompositeAlertCondition> Conditions,
     string Advice, DateTimeOffset Timestamp);
 ```
+
+## RegionCatalog (danh mục region dùng chung)
+
+`EnviroWatch.Contracts/Regions/` — namespace `EnviroWatch.Contracts.Regions`: record `Region`
+(`Id`, `Slug`, `Name`, `Country`, `Latitude`, `Longitude`) + static class `RegionCatalog`
+(`All`, `FindById`, `FindBySlug`, `GetById`). 28 thành phố port từ `prototype/src/regions.js`.
+Dữ liệu bất biến (record init-only, `ReadOnlyCollection`, `FrozenDictionary`); Contracts vẫn
+**không phụ thuộc package nào**. Đặt ở Contracts chứ không ở Common vì Common là hạ tầng
+(Serilog, health check, ASP.NET Core) — không bắt mọi service kéo theo chỉ để lấy `RegionId`.
+
+- ⚠️ **Thêm hoặc sửa region là thay đổi Contracts — phải báo cả nhóm trước khi sửa.**
+  Guid đã nằm trong dữ liệu của Alert / Environmental / Notification / Identity.
+- **Quy tắc Guid (đông cứng):** `b0000001-0000-4000-8000-0000000000NN`, NN là số thứ tự
+  **thập phân** viết thẳng (region 28 → `...000000000028`, **không** đổi sang hex), theo
+  thứ tự trong `prototype/src/regions.js`. **Không bao giờ đánh số lại, không bao giờ dùng
+  lại số đã cấp** (kể cả khi bỏ region). Region mới luôn lấy số kế tiếp: **29, 30, ...**
+- **Slug cũng đông cứng** — dashboard/map dùng slug trên URL (`?region=hcmc`). Tra slug
+  phân biệt hoa/thường.
+- Test bảo vệ: `RegionCatalogTests` (10 test: số lượng, Id/slug không trùng, bảng Guid đông
+  cứng, danh sách slug đông cứng, sơ đồ đánh số thập phân tăng dần, Name/Country không rỗng,
+  tọa độ hợp lệ, chỉ đọc). Hiện đặt trong `EnviroWatch.Ingestion.Worker.Tests`.
+  **TODO:** chuyển sang project `EnviroWatch.Contracts.Tests` nếu nhóm đồng ý.
+- **TODO (dài hạn):** proposal có chức năng admin quản lý region → nguồn dữ liệu gốc sẽ là
+  DB (seed từ catalog này), **Guid giữ nguyên**.
 
 ## Quy ước đặt tên
 
