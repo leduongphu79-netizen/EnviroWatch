@@ -36,6 +36,7 @@ public sealed class RegionPoller
     {
         var statuses = new List<AdapterStatus>();
         var collected = new List<RawMeasurement>();
+        var rejected = new List<RawMeasurement>();
 
         foreach (var adapter in _adapters)
         {
@@ -43,7 +44,13 @@ public sealed class RegionPoller
             try
             {
                 var ms = await adapter.FetchAsync(region, now, ct).ConfigureAwait(false);
-                var valid = ms.Where(m => EnviroMetrics.All.Contains(m.Metric) && double.IsFinite(m.Value)).ToList();
+                var known = ms.Where(m => EnviroMetrics.All.Contains(m.Metric)).ToList();
+
+                // Khoảng hợp lệ áp cho MỌI nguồn, TRƯỚC khi chọn nguồn ưu tiên: số phi lý bị bỏ như thể
+                // nguồn không có metric đó, để nguồn kế tiếp / fallback thay thế.
+                var valid = known.Where(m => MetricRanges.IsValid(m.Metric, m.Value)).ToList();
+                rejected.AddRange(known.Where(m => !MetricRanges.IsValid(m.Metric, m.Value)));
+
                 collected.AddRange(valid);
                 statuses.Add(new AdapterStatus(adapter.Name, true, sw.Elapsed, valid.Count));
             }
@@ -80,6 +87,6 @@ public sealed class RegionPoller
                 Metrics: _scenario.Values.Keys.ToList()));
         }
 
-        return new PollResult(selected, statuses);
+        return new PollResult(selected, statuses, rejected);
     }
 }

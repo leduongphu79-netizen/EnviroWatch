@@ -71,6 +71,14 @@ public static class SmokeRunner
 
         var poller = services.GetRequiredService<RegionPoller>();
         var result = await poller.PollAsync(region, now, ct);
+
+        foreach (var r in result.Rejected)
+        {
+            var (min, max) = MetricRanges.Of(r.Metric);
+            await output.WriteLineAsync(string.Create(CultureInfo.InvariantCulture,
+                $"   OUT-OF-RANGE dropped: {r.Metric}={r.Value} from {r.Source} (valid {min}..{max})"));
+        }
+
         await output.WriteLineAsync();
         await output.WriteLineAsync($"-- selected (what would be published: {result.Selected.Count} MeasurementRecorded)");
         foreach (var m in result.Selected)

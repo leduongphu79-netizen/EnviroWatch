@@ -43,7 +43,7 @@ public class TokenLeakTests
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.OK, """{ "status": "ok", "data": { "aqi": 120, "city": { "name": "Test Station" }, "iaqi": { "w": { "v": 2 } } } }""")]
+    [InlineData(HttpStatusCode.OK, """{ "status": "ok", "data": { "aqi": 120, "city": { "name": "Test Station", "geo": [21.0285, 105.8542] }, "iaqi": { "w": { "v": 2 } } } }""")]
     [InlineData(HttpStatusCode.OK, """{ "status": "error", "data": "Invalid key" }""")]
     [InlineData(HttpStatusCode.InternalServerError, "")]
     public async Task Waqi_token_never_appears_in_logs_or_statuses(HttpStatusCode status, string body)

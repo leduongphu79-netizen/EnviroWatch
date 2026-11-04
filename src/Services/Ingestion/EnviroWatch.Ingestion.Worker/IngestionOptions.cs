@@ -64,6 +64,12 @@ public sealed class WaqiOptions
     /// <summary>Dữ liệu trạm cũ hơn mốc này bị coi là lỗi (để Open-Meteo/fallback thay thế).</summary>
     public TimeSpan MaxStationAge { get; set; } = TimeSpan.FromHours(3);
 
+    /// <summary>
+    /// Trạm WAQI xa tọa độ region hơn mốc này (haversine, km), hoặc thiếu <c>city.geo</c>, bị coi là lỗi nguồn.
+    /// Lý do: <c>feed/geo:</c> trả trạm gần nhất CÒN số liệu — có thể ở nước khác (HCMC → Ubon Ratchathani).
+    /// </summary>
+    public double MaxStationDistanceKm { get; set; } = 50;
+
     public bool HasToken => !string.IsNullOrWhiteSpace(Token);
 }
 
@@ -109,6 +115,11 @@ public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOption
             errors.Add("Ingestion:Waqi:MaxStationAge phải > 0.");
         }
 
+        if (!double.IsFinite(o.Waqi.MaxStationDistanceKm) || o.Waqi.MaxStationDistanceKm <= 0)
+        {
+            errors.Add("Ingestion:Waqi:MaxStationDistanceKm phải là số > 0.");
+        }
+
         if (!Uri.TryCreate(o.OpenMeteo.WeatherUrl, UriKind.Absolute, out _) ||
             !Uri.TryCreate(o.OpenMeteo.AirQualityUrl, UriKind.Absolute, out _) ||
             !Uri.TryCreate(o.Waqi.BaseUrl, UriKind.Absolute, out _))
@@ -142,6 +153,11 @@ public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOption
             if (!double.IsFinite(value))
             {
                 errors.Add($"Ingestion:Scenario:Values: giá trị của '{metric}' phải là số hữu hạn.");
+            }
+            else if (EnviroMetrics.All.Contains(metric) && !MetricRanges.IsValid(metric, value))
+            {
+                var (min, max) = MetricRanges.Of(metric);
+                errors.Add($"Ingestion:Scenario:Values: '{metric}'={value} ngoài khoảng hợp lệ {min}..{max}.");
             }
         }
 

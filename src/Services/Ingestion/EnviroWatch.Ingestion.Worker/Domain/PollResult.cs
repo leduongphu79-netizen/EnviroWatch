@@ -17,7 +17,11 @@ public sealed record AdapterStatus(
 
 /// <param name="Selected">Mỗi metric đúng một số đo, theo thứ tự <see cref="MetricUnits.Ordered"/>.</param>
 /// <param name="Statuses">Trạng thái từng adapter, theo thứ tự đã chạy.</param>
-public sealed record PollResult(IReadOnlyList<RawMeasurement> Selected, IReadOnlyList<AdapterStatus> Statuses)
+/// <param name="Rejected">Số đo bị loại vì ngoài khoảng hợp lệ (<see cref="MetricRanges"/>) — để log cảnh báo.</param>
+public sealed record PollResult(
+    IReadOnlyList<RawMeasurement> Selected,
+    IReadOnlyList<AdapterStatus> Statuses,
+    IReadOnlyList<RawMeasurement> Rejected)
 {
     public int AdapterFailures => Statuses.Count(s => !s.Ok);
 

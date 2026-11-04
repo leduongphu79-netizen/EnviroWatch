@@ -171,10 +171,16 @@ EnviroWatch.Ingestion.Worker/
 - Chỉ đăng ký adapter khi `Ingestion:Waqi:Token` khác rỗng. Constructor ném lỗi nếu token rỗng (giống prototype).
 - `status != "ok"` thì ném lỗi kèm `data` (ví dụ `Invalid key`).
 - Lấy `aqi` (chấp nhận cả chuỗi số; `"-"` thì bỏ qua), `iaqi.t.v` → temperature (°C), `iaqi.h.v` → humidity (%), `iaqi.w.v` → wind.
-- **Đổi đơn vị gió: WAQI trả m/s, nhân `3.6` để ra km/h.**
+- **Đổi đơn vị gió: WAQI trả m/s, nhân `3.6` để ra km/h**, rồi làm tròn đến số thập phân của metric + 1 (2 chữ số, giống simulator). Ví dụ 3.3 m/s → `11.88`, không phải `11.879999999999999`.
+- **`MaxStationDistanceKm`** (thêm sau smoke 3a): `feed/geo:` trả trạm gần nhất **còn số liệu**, có thể ở nước khác. Smoke 3a cho HCMC nhận trạm ở **Ubon Ratchathani, Thái Lan**, cách khoảng 530 km.
+  - Tính khoảng cách haversine giữa `data.city.geo` (`[lat, lon]`) và tọa độ region.
+  - Trạm xa hơn `Ingestion:Waqi:MaxStationDistanceKm` (mặc định **50 km**, cấu hình được), hoặc **thiếu/hỏng `city.geo`**, bị coi là lỗi nguồn. Khi đó `aqi` rơi về Open-Meteo.
+  - Message lỗi (được log ở mức Warning) ghi tên trạm và khoảng cách, không có token.
+  - Khi nhận trạm, log Information ghi kèm khoảng cách.
 - Không lấy `iaqi.pm25` / `iaqi.no2` / …: đó là **sub-index**, không phải nồng độ µg/m³ (giống ghi chú trong prototype).
 - **`MaxStationAge`** (đã xác nhận): nếu `data.time.iso` cũ hơn `Ingestion:Waqi:MaxStationAge` (mặc định `03:00:00`, cấu hình được), coi như adapter lỗi cho region đó, và `aqi` rơi về Open-Meteo. Lý do: trạm WAQI chết có thể trả dữ liệu cũ nhiều ngày, mà ở §2.4 ta gắn timestamp là thời điểm poll, nên dữ liệu cũ sẽ bị dán nhãn mới.
-- **Log tên trạm** (`city.name`, `idx`, `time.iso`) ở mức Information mỗi lần gọi thành công, để truy vết.
+- **Log tên trạm** (`city.name`, `idx`, khoảng cách, `time.iso`) ở mức Information mỗi lần gọi thành công, để truy vết.
+- **Hà Nội: `aqi` thường lấy từ mô hình Open-Meteo, không từ trạm WAQI. Đây là hành vi thiết kế, không phải lỗi.** Smoke 3a cho thấy trạm "Hanoi, Vietnam (Hà Nội)" có số liệu cũ khoảng 3 giờ 54 phút, vượt `MaxStationAge` = 3 giờ, nên bị loại. Thứ tự ưu tiên sau đó lấy `aqi` của Open-Meteo (`source=open-meteo`). Muốn dùng trạm Hà Nội nhiều hơn thì tăng `Ingestion:Waqi:MaxStationAge`, đánh đổi bằng việc chấp nhận số liệu cũ hơn nhưng bị gắn thời điểm poll (§2.4).
 
 ### 4.4 `SimulatedAdapter` và `EnvironmentSimulator` (port đầy đủ `simulated.js`)
 
@@ -203,8 +209,10 @@ PollAsync(region, now, ct):
   for adapter in adapters (theo thứ tự cấu hình):            # §5.1 cô lập lỗi
       try:
           ms = await adapter.FetchAsync(region, now, ct)      # timeout riêng từng adapter
-          collected += ms.Where(m => EnviroMetrics.All.Contains(m.Metric) && double.IsFinite(m.Value))
-          statuses += ok(adapter.Name, elapsed, count)
+          known = ms.Where(m => EnviroMetrics.All.Contains(m.Metric))
+          collected += known.Where(m => MetricRanges.IsValid(m))       # §5.6 — TRƯỚC khi chọn nguồn
+          rejected  += known.Where(m => !MetricRanges.IsValid(m))      # → log Warning (metric, nguồn, giá trị)
+          statuses += ok(adapter.Name, elapsed, count hợp lệ)
       catch OperationCanceledException when ct.IsCancellationRequested: throw   # host đang dừng
       catch ex: statuses += failed(adapter.Name, elapsed, ex.Message)          # KHÔNG ném tiếp
 
@@ -221,7 +229,7 @@ PollAsync(region, now, ct):
       selected = selected thay/bổ sung bằng scenario.Values (source "scenario")
       statuses += scenario(...)
 
-  return PollResult(selected theo thứ tự EnviroMetrics, statuses)
+  return PollResult(selected theo thứ tự EnviroMetrics, statuses, rejected)
 ```
 
 ### 5.1 Cô lập lỗi
@@ -268,10 +276,50 @@ Nếu một nguồn trả trùng metric, lấy giá trị đầu tiên.
 - Validate lúc khởi động (fail fast):
   - `Region` phải là slug có trong `RegionCatalog`.
   - Key của `Values` phải thuộc `EnviroMetrics.All`.
-  - Giá trị phải hữu hạn.
+  - Giá trị phải hữu hạn và nằm trong khoảng hợp lệ của §5.6.
 - Kỳ vọng ở Bước 3c, theo `prototype/src/alerts.js`:
   - `aqi=162` (≥151) → `AlertTriggered` `aqi-unhealthy`.
   - `aqi≥101` và `humidity≥85` → `CompositeAlertTriggered` `respiratory-risk`.
+
+### 5.6 Khoảng hợp lệ từng metric (`MetricRanges`, thêm sau smoke 3a)
+
+- Áp cho **mọi nguồn**, **trước** khi chọn nguồn ưu tiên.
+- Giá trị ngoài khoảng (hoặc không hữu hạn) bị bỏ **như thể nguồn không có metric đó**, nên nguồn kế tiếp hoặc fallback sẽ thay thế. Mỗi giá trị bị bỏ được log Warning `Out-of-range value dropped for {region}: metric, source, value (valid min..max)`.
+- Hai đầu khoảng đều tính là hợp lệ. Giá trị scenario cũng được kiểm tra theo bảng này lúc khởi động.
+
+| Metric | Khoảng | Ghi chú kiểm tra lại |
+|---|---|---|
+| temperature | −60 .. 60 °C | Kỷ lục thế giới −89 / +56,7 °C; 28 region châu Á nằm gọn trong khoảng |
+| humidity | 0 .. 100 % | Định nghĩa |
+| aqi | 0 .. **999** | **Khác đề xuất 0..500:** thang WAQI chặn ở 999, và Delhi/Lahore có lúc vượt 500. Chặn ở 500 sẽ loại đúng những ngày nguy hiểm nhất. Open-Meteo US AQI ≤ 500 |
+| pm25 | 0 .. 2.000 µg/m³ | Cháy rừng / khói cực đoan ~1.000–1.500 |
+| pm10 | 0 .. 10.000 µg/m³ | Bão bụi (Bắc Kinh, Lahore) có thể lên vài nghìn |
+| co | 0 .. 100.000 µg/m³ | ≈ 87 ppm; nền đô thị ~200–2.000 |
+| no2 | 0 .. 2.000 µg/m³ | Cực đoan theo giờ ~400–1.000 |
+| so2 | 0 .. 5.000 µg/m³ | Núi lửa / công nghiệp vài nghìn |
+| o3 | 0 .. 1.000 µg/m³ | Smog cực đoan ~400–800 |
+| uv | 0 .. 20 | Cực đại thực tế vùng nhiệt đới thấp ~14–16 |
+| rainfall | 0 .. 500 mm | Mỗi bước đo; kỷ lục 1 giờ ~305 mm |
+| wind | 0 .. 400 km/h | Kỷ lục gió giật ~408 km/h |
+| noise | 0 .. 140 dB | Ngưỡng đau ~130–140 dB |
+
+Test đảm bảo simulator (28 region × 48 thời điểm trong ngày) không bao giờ bị loại oan.
+
+**GIỚI HẠN ĐÃ BIẾT — giá trị sai nhưng nằm trong khoảng.** Ca thật từ smoke 3a: trạm WAQI Bangkok báo **0 °C** (Open-Meteo: 27,7 °C). 0 °C nằm trong −60..60, nên range check **không** chặn được.
+
+| Tình huống | Kết quả | Nhờ đâu |
+|---|---|---|
+| Open-Meteo sống | 0 °C **không** được publish | **Chỉ nhờ ưu tiên nguồn** (open-meteo xếp trên waqi cho temperature) |
+| Open-Meteo lỗi | 0 °C **được publish** với `source=waqi` | waqi xếp trên `simulated-fallback`. Test `Known_limitation_…` ghi lại hành vi này |
+| Open-Meteo lỗi, WAQI báo giá trị **ngoài khoảng** (ví dụ 85 °C) | Bị bỏ, fallback lấp với `source=simulated-fallback` | Range check |
+
+**Đề xuất chặn ca "Open-Meteo lỗi" — CHƯA LÀM, chờ duyệt:**
+- **(P1, khuyến nghị) WAQI chỉ cung cấp `aqi`**, bỏ `temperature` / `humidity` / `wind` của WAQI.
+  - Ba metric này chỉ có tác dụng đúng lúc Open-Meteo lỗi, và đó cũng là lúc không có gì để đối chiếu cảm biến trạm. Prototype cũng chọn WAQI chủ yếu vì AQI.
+  - Khi đó Open-Meteo lỗi → fallback lấp với nhãn `simulated-fallback` rõ ràng, thay vì một số đo thật nhưng hỏng mang nhãn `waqi`.
+  - Đổi rất nhỏ: bỏ 3 dòng `Push` và cập nhật test.
+- *(P2)* Giữ ba metric đó nhưng loại khi lệch quá X so với giá trị Open-Meteo **của chu kỳ trước**. Cách này cần giữ trạng thái giữa các chu kỳ, nên phức tạp hơn mà vẫn hở khi Open-Meteo lỗi lâu.
+- Cách "loại nhiệt độ WAQI khi lệch nhiều so với Open-Meteo" **không** chặn được ca này: đúng lúc cần chặn thì Open-Meteo đã lỗi, không còn gì để so.
 
 ## 6. `BackgroundService` và cấu hình
 
@@ -291,7 +339,7 @@ Nếu một nguồn trả trùng metric, lấy giá trị đầu tiên.
     "WeatherUrl": "https://api.open-meteo.com/v1/forecast",
     "AirQualityUrl": "https://air-quality-api.open-meteo.com/v1/air-quality"
   },
-  "Waqi": { "BaseUrl": "https://api.waqi.info", "Token": "", "MaxStationAge": "03:00:00" },
+  "Waqi": { "BaseUrl": "https://api.waqi.info", "Token": "", "MaxStationAge": "03:00:00", "MaxStationDistanceKm": 50 },
   "Scenario": { "Region": "", "Values": {} }
 }
 ```
@@ -357,16 +405,17 @@ Nếu một nguồn trả trùng metric, lấy giá trị đầu tiên.
 | 14 | Harness: một cycle → **28 × 13 = 364** `MeasurementRecorded`, mỗi (region, metric) đúng một event, có Unit/Source/Timestamp đúng | mới |
 | 15 | Cycle: một region ném lỗi, 27 region còn lại vẫn publish | mới |
 
-**Kết quả thực tế (Bước 2):** `EnviroWatch.Ingestion.Worker.Tests` có **75 test pass**:
+**Kết quả thực tế (Bước 2 + bổ sung sau smoke 3a):** `EnviroWatch.Ingestion.Worker.Tests` có **107 test pass**:
 
 | File test | Số test |
 |---|---|
 | `RegionCatalogTests` | 10 |
 | `OpenMeteoAdapterTests` | 6 |
-| `WaqiAdapterTests` | 7 |
+| `WaqiAdapterTests` | 14 (gồm khoảng cách trạm: HCMC↔Ubon Ratchathani bị loại, trạm 10 km được nhận, thiếu geo bị loại ×3) |
 | `SimulatorTests` | 34 (gồm 25 ca parity với prototype JS và 5 ca làm tròn kiểu JS) |
 | `RegionPollerTests` | 6 |
 | `ScenarioAndOptionsTests` | 5 |
+| `MetricRangeTests` | 25 (khoảng hợp lệ, ca Bangkok 0 °C, giới hạn đã biết) |
 | `IngestionCycleHarnessTests` | 3 |
 | `TokenLeakTests` | 3 |
 | `SmokeTests` | 1 |

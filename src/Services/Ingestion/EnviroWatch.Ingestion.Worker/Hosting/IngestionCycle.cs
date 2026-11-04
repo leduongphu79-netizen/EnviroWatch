@@ -67,6 +67,14 @@ public sealed class IngestionCycle
                     _logger.LogWarning("Adapter {Adapter} failed for {Region}: {Error}", s.Adapter, region.Slug, s.Error);
                 }
 
+                foreach (var r in result.Rejected)
+                {
+                    var (min, max) = MetricRanges.Of(r.Metric);
+                    _logger.LogWarning(
+                        "Out-of-range value dropped for {Region}: metric {Metric}, source {Source}, value {Value} (valid {Min}..{Max})",
+                        region.Slug, r.Metric, r.Source, r.Value, min, max);
+                }
+
                 if (_logger.IsEnabled(LogLevel.Debug))
                 {
                     _logger.LogDebug("Polled {Region}: {Selected} | {Statuses}", region.Slug,

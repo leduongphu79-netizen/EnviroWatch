@@ -3,6 +3,7 @@ using System.Text.Json;
 using EnviroWatch.Contracts.Metrics;
 using EnviroWatch.Contracts.Regions;
 using EnviroWatch.Ingestion.Worker.Domain;
+using EnviroWatch.Ingestion.Worker.Domain.Simulation;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -48,11 +49,12 @@ public sealed class WaqiAdapter : IDataSourceAdapter
         try
         {
             using var doc = await HttpJson.GetAsync(_httpFactory.CreateClient(HttpClientName), url, ct).ConfigureAwait(false);
-            var parsed = Parse(doc.RootElement, now, _options.MaxStationAge);
+            var parsed = Parse(doc.RootElement, region, now, _options.MaxStationAge, _options.MaxStationDistanceKm);
 
-            _logger.LogInformation("WAQI {Region}: station '{Station}' (idx {StationIdx}) observed at {ObservedTime}, {Count} metrics",
-                region.Slug, parsed.StationName ?? "?", parsed.StationIdx ?? "?", parsed.ObservedAt?.ToString("O") ?? "?",
-                parsed.Measurements.Count);
+            _logger.LogInformation(
+                "WAQI {Region}: station '{Station}' (idx {StationIdx}) {DistanceKm:0.0} km away, observed at {ObservedTime}, {Count} metrics",
+                region.Slug, parsed.StationName ?? "?", parsed.StationIdx ?? "?", parsed.DistanceKm,
+                parsed.ObservedAt?.ToString("O") ?? "?", parsed.Measurements.Count);
 
             return parsed.Measurements;
         }
@@ -83,13 +85,20 @@ public sealed class WaqiAdapter : IDataSourceAdapter
         IReadOnlyList<RawMeasurement> Measurements,
         string? StationName,
         string? StationIdx,
-        DateTimeOffset? ObservedAt);
+        DateTimeOffset? ObservedAt,
+        double DistanceKm);
 
     /// <summary>
-    /// Parse body của <c>/feed/geo:...</c>. <c>status != ok</c> → ném kèm <c>data</c>.
-    /// Trạm có <c>time.iso</c> cũ hơn <paramref name="maxStationAge"/> → ném (để nguồn khác thay thế).
+    /// Parse body của <c>/feed/geo:...</c>. Ném <see cref="DataSourceException"/> (để nguồn khác thay thế) khi:
+    /// <c>status != ok</c>; trạm thiếu <c>city.geo</c> hoặc xa region hơn <paramref name="maxStationDistanceKm"/>;
+    /// <c>time.iso</c> cũ hơn <paramref name="maxStationAge"/>. Message có tên trạm + khoảng cách, không có token.
     /// </summary>
-    public static ParseResult Parse(JsonElement body, DateTimeOffset now, TimeSpan maxStationAge)
+    public static ParseResult Parse(
+        JsonElement body,
+        Region region,
+        DateTimeOffset now,
+        TimeSpan maxStationAge,
+        double maxStationDistanceKm)
     {
         var status = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("status", out var s) &&
                      s.ValueKind == JsonValueKind.String
@@ -116,6 +125,21 @@ public sealed class WaqiAdapter : IDataSourceAdapter
         }
 
         string? stationIdx = data.TryGetProperty("idx", out var idx) ? idx.ToString() : null;
+
+        // feed/geo: trả trạm gần nhất CÒN số liệu — có thể ở nước khác. Thiếu geo thì không kiểm chứng
+        // được nên cũng loại.
+        if (!TryReadGeo(city, out var stationLat, out var stationLon))
+        {
+            throw new DataSourceException(
+                $"WAQI station '{stationName ?? "?"}' for {region.Slug} has no city.geo coordinates — rejected");
+        }
+
+        var distanceKm = GeoDistance.HaversineKm(region.Latitude, region.Longitude, stationLat, stationLon);
+        if (distanceKm > maxStationDistanceKm)
+        {
+            throw new DataSourceException(string.Create(CultureInfo.InvariantCulture,
+                $"WAQI station '{stationName ?? "?"}' is {distanceKm:0.0} km from {region.Slug} (max {maxStationDistanceKm} km) — rejected"));
+        }
 
         DateTimeOffset? observedAt = null;
         if (data.TryGetProperty("time", out var time) && time.ValueKind == JsonValueKind.Object &&
@@ -145,9 +169,41 @@ public sealed class WaqiAdapter : IDataSourceAdapter
         Push(EnviroMetrics.Temperature, ReadIaqi(data, "t"));
         Push(EnviroMetrics.Humidity, ReadIaqi(data, "h"));
         var windMs = ReadIaqi(data, "w");
-        Push(EnviroMetrics.Wind, windMs * 3.6); // m/s → km/h (null giữ nguyên null)
+        // m/s → km/h, làm tròn decimals+1 như simulator (tránh 11.879999999999999). null giữ nguyên null.
+        Push(EnviroMetrics.Wind,
+            windMs is { } w ? JsMath.Round(w * 3.6, MetricUnits.DecimalsOf(EnviroMetrics.Wind) + 1) : null);
 
-        return new ParseResult(result, stationName, stationIdx, observedAt);
+        return new ParseResult(result, stationName, stationIdx, observedAt, distanceKm);
+    }
+
+    /// <summary><c>city.geo</c> = <c>[lat, lon]</c>.</summary>
+    private static bool TryReadGeo(JsonElement city, out double lat, out double lon)
+    {
+        lat = lon = 0;
+        if (city.ValueKind != JsonValueKind.Object || !city.TryGetProperty("geo", out var geo) ||
+            geo.ValueKind != JsonValueKind.Array || geo.GetArrayLength() < 2)
+        {
+            return false;
+        }
+
+        if (!TryNumber(geo[0], out lat) || !TryNumber(geo[1], out lon))
+        {
+            return false;
+        }
+
+        return lat is >= -90 and <= 90 && lon is >= -180 and <= 180;
+    }
+
+    private static bool TryNumber(JsonElement e, out double value)
+    {
+        value = 0;
+        return e.ValueKind switch
+        {
+            JsonValueKind.Number => e.TryGetDouble(out value) && double.IsFinite(value),
+            JsonValueKind.String => double.TryParse(e.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+                                    double.IsFinite(value),
+            _ => false,
+        };
     }
 
     private static double? ReadAqi(JsonElement data)
