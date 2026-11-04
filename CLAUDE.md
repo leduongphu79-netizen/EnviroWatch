@@ -319,6 +319,50 @@ Thiết kế đầy đủ: `docs/alert-service-design.md`. Nguồn tham chiếu 
     trùng với vhost `/` của alert-worker.
   - Đã kiểm chứng: 68/68 cả khi alert-worker đang chạy lẫn đang dừng; `alert_db` không đổi, không còn
     database/vhost/queue test nào sau khi chạy.
+- **Đã chạy end-to-end với Ingestion thật** (Bước 3c, 2026-11-04): Hà Nội aqi=162 + humidity=92 →
+  `AlertTriggered` aqi-unhealthy 1 lần + `CompositeAlertTriggered` respiratory-risk 1 lần; publish lại
+  3 lần → không phát sinh event mới; hạ về bình thường → 2 dòng `resolved`, không có event nào ra bus.
+
+## Ingestion Service (Phase 1 — đã xong)
+
+Thiết kế + mọi quyết định đã chốt: `docs/ingestion-service-design.md` (§10). Nguồn tham chiếu:
+`prototype/src/adapters/*`, `ingestor.js`, `metrics.js`, `store.js`.
+
+- **Project test: `EnviroWatch.Ingestion.Worker.Tests`** — 106 test, **không gọi mạng thật, không
+  chạm RabbitMQ** (HTTP qua `StubHttpMessageHandler`, bus qua MassTransit test harness in-memory).
+  Gồm cả `RegionCatalogTests` (bảo vệ Contracts) và 25 ca parity simulator khớp tuyệt đối prototype JS.
+- **Cấu trúc:** `Domain/` thuần (`RegionPoller`, `SourcePriority`, `MetricUnits`, `MetricRanges`,
+  `Simulation/`), `Adapters/` (Open-Meteo, WAQI, Simulated), `Messaging/` (MassTransit sink),
+  `Hosting/` (`IngestionWorker` BackgroundService, `IngestionCycle`, `SmokeRunner`).
+- **Hành vi chính:** mỗi `Ingestion:PollInterval` (mặc định 15 phút) poll 28 region, mỗi metric
+  mỗi region publish **một** `MeasurementRecorded` (tối đa 364/chu kỳ). `Timestamp` = thời điểm
+  poll (giờ quan trắc của nguồn chỉ được log — hạn chế đã biết). Mỗi metric lấy nguồn ưu tiên cao
+  nhất ĐÃ THÀNH CÔNG; `Source` luôn là nguồn thật. Lỗi một adapter / một region không chặn phần
+  còn lại. Unit của `aqi`/`uv` là `""`.
+- **Nguồn dữ liệu (chế độ Live):** Open-Meteo (12 metric) + WAQI + `simulated-noise`; metric thiếu
+  thì fallback simulator (nhãn `simulated-fallback`).
+  - **WAQI CHỈ cung cấp `aqi`** (trạm Bangkok từng báo 0 °C) và chỉ khi trạm cách region
+    ≤ `Ingestion:Waqi:MaxStationDistanceKm` (50 km, có `city.geo`) và mới hơn
+    `Ingestion:Waqi:MaxStationAge` (3 giờ). HCMC từng nhận trạm ở Thái Lan (~528 km) → nay bị loại.
+    Hà Nội thường lấy `aqi` từ Open-Meteo vì trạm quá 3 giờ — hành vi thiết kế, không phải lỗi.
+  - Mọi nguồn qua khoảng hợp lệ `MetricRanges` (bảng ở design doc §5.6) **trước** khi chọn nguồn.
+- **Cấu hình (`.env` → compose → `Ingestion__*`):**
+
+  | `.env` | Mặc định | Ánh xạ |
+  |---|---|---|
+  | `INGESTION_MODE` | `Simulated` | `Ingestion__Mode` (`Simulated` \| `Live`) |
+  | `INGESTION_POLL_INTERVAL` | `00:15:00` | `Ingestion__PollInterval` — giữ ≈ ½ `ALERT_READING_TTL` |
+  | **`WAQI_API_KEY`** | rỗng (bỏ qua WAQI) | `Ingestion__Waqi__Token` (tên nội bộ; **tên biến `.env` là `WAQI_API_KEY`**) |
+
+  Live + `PollInterval` < 10 phút có thể vượt quota Open-Meteo free (10.000 request/ngày).
+  `Ingestion:Scenario` (Region + Values) ghi đè giá trị cố định cho một region — chỉ để demo/test.
+- ⚠️ **`.env` là bí mật: KHÔNG đọc, in hay copy nội dung.** Chỉ được kiểm tra có/không (set/not-set).
+  Token WAQI đi trên query string; có 4 lớp chặn rò rỉ (HttpClient `waqi` dùng `RemoveAllLoggers()`,
+  `System.Net.Http.HttpClient`=Warning, `Redact()` mọi message lỗi, log chỉ ghi `configured`) và
+  `TokenLeakTests` (đỏ nếu gỡ `RemoveAllLoggers()`).
+- **Smoke test API thật** (không RabbitMQ, không publish; compose tự đưa `WAQI_API_KEY` vào container):
+  `docker compose run --rm --no-deps ingestion-worker --smoke <slug>`. Muốn kiểm tra token không rò
+  thì đếm **bên trong container** và chỉ in con số.
 
 ## Lưu ý khi build Docker
 
@@ -331,8 +375,8 @@ build chết với `NETSDK1064: Package ... was not found`.
 
 - ~~Alert: luật đơn + composite, publish 2 event tương ứng.~~ **đã xong (Phase 1)**
 - Identity: đăng ký / đăng nhập, JWT, API key, subscription, ngưỡng.
-- Ingestion: Open-Meteo + WAQI client + simulated fallback. **Hiện chưa service nào publish
-  `MeasurementRecorded`, nên Alert Worker trong Docker chạy nhưng không nhận được gì.**
+- ~~Ingestion: Open-Meteo + WAQI client + simulated fallback.~~ **đã xong (Phase 1)** — đang
+  publish `MeasurementRecorded` và Alert Worker đã nhận/xử lý end-to-end.
 - Environmental: lưu time-series + GET current/historical.
 - Notification: template email, MailKit → MailHog, lưu lịch sử. Consume `AlertTriggered` +
   `CompositeAlertTriggered`.
