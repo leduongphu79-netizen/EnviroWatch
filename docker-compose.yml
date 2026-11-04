@@ -97,7 +97,7 @@ services:
       RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
       Ingestion__Mode: ${INGESTION_MODE:-Simulated}
       Ingestion__PollInterval: ${INGESTION_POLL_INTERVAL:-00:15:00}
-      Ingestion__Waqi__Token: ${WAQI_TOKEN:-}
+      Ingestion__Waqi__Token: ${WAQI_API_KEY:-}
     depends_on:
       rabbitmq: { condition: service_healthy }
     networks: [envirowatch]

@@ -300,9 +300,9 @@ Nếu một nguồn trả trùng metric, lấy giá trị đầu tiên.
 - `docker-compose.yml` cho `ingestion-worker` thêm:
   - `Ingestion__Mode: ${INGESTION_MODE:-Simulated}`
   - `Ingestion__PollInterval: ${INGESTION_POLL_INTERVAL:-00:15:00}`
-  - `Ingestion__Waqi__Token: ${WAQI_TOKEN:-}`
+  - `Ingestion__Waqi__Token: ${WAQI_API_KEY:-}` (biến `.env` là `WAQI_API_KEY`; `Ingestion:Waqi:Token` chỉ là tên cấu hình nội bộ)
 - `.env.example`:
-  - `WAQI_API_KEY` → **`WAQI_TOKEN`**. ⚠️ File `.env` hiện tại của bạn đang dùng `WAQI_API_KEY`; tôi **không sửa `.env`**.
+  - Token WAQI: **`WAQI_API_KEY`** (khớp tên biến trong `.env` thật của chủ dự án). Không ai sửa `.env` thay chủ dự án.
   - Bỏ `OPEN_METEO_BASE_URL`, vì không dùng.
   - Thêm `INGESTION_MODE` và `INGESTION_POLL_INTERVAL`.
 - Validator (`ValidateOnStart`):
@@ -379,7 +379,7 @@ Không test nào gọi mạng thật hay chạm RabbitMQ.
    - Chạy adapter Live **một lần** cho 1 region, **không kết nối RabbitMQ**.
    - In ra metric đã parse, nguồn, đơn vị thô từ `current_units`, và metric thiếu so với 12 (Open-Meteo) / 4 (WAQI).
    - Không đặt trong `dotnet test`, để test mặc định không bao giờ gọi mạng.
-   - WAQI chỉ chạy khi có `WAQI_TOKEN`.
+   - WAQI chỉ chạy khi có `WAQI_API_KEY`.
 2. **Mất "alternatives":** dashboard prototype hiển thị "nguồn khác" cho cùng metric. Muốn giữ tính năng này thì phải publish mọi nguồn, đồng thời Alert phải chọn nguồn. Đó là thay đổi lớn hơn, để Phase 2.
 3. **Simulator luôn dùng UTC+7** (quirk của prototype, giữ để parity). Về sau có thể tính giờ địa phương từ kinh độ.
 4. **Không port `backfill` 24h:** nếu publish 24h lịch sử thì Alert sẽ đánh giá lại dữ liệu cũ. Nếu dashboard cần lịch sử giả thì Environmental tự seed.
@@ -393,6 +393,6 @@ Không test nào gọi mạng thật hay chạm RabbitMQ.
 3. Unit của `aqi` / `uv` là chuỗi rỗng `""`, **không phải null**.
 4. `Ingestion:Mode` mặc định là `Simulated`. Bật Live bằng `INGESTION_MODE=Live` (đã ghi trong `.env.example`).
 5. Kiểm tra `current_units` (đơn vị lệch → bỏ metric, log Warning, để fallback lấp, không tự quy đổi). `Ingestion:Waqi:MaxStationAge` mặc định 3 giờ, cấu hình được. Log tên trạm WAQI.
-6. Đổi thành `WAQI_TOKEN` trong `.env.example`. Chủ dự án tự sửa `.env`. **Tuyệt đối không đọc, in hay copy nội dung `.env`**; chỉ được kiểm tra có/không.
+6. Tên biến `.env` của token WAQI là **`WAQI_API_KEY`** (giữ theo `.env` thật; compose ánh xạ sang `Ingestion__Waqi__Token`). `.env.example` dùng cùng tên. **Tuyệt đối không đọc, in hay copy nội dung `.env`**; chỉ được kiểm tra có/không.
 7. Smoke test là CLI `--smoke <slug>`: chỉ in kết quả, không publish, không kết nối RabbitMQ.
 8. Token WAQI không bao giờ xuất hiện trong log, output test, doc hay commit (§4.3, 4 lớp bảo vệ + `TokenLeakTests`).

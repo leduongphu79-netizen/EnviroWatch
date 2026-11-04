@@ -30,7 +30,7 @@ public sealed class WaqiAdapter : IDataSourceAdapter
     {
         if (!options.HasToken)
         {
-            throw new ArgumentException("WaqiAdapter requires a token (Ingestion:Waqi:Token / WAQI_TOKEN).", nameof(options));
+            throw new ArgumentException("WaqiAdapter requires a token (Ingestion:Waqi:Token / WAQI_API_KEY).", nameof(options));
         }
 
         _httpFactory = httpFactory;
