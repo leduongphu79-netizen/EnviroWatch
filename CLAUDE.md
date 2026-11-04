@@ -21,6 +21,118 @@ weather, UV, noise) theo kiến trúc microservices.
 - **Test:** xUnit + Testcontainers (PostgreSql, RabbitMq)
 - **Deployment:** Docker Compose
 
+## Môi trường (kiểm tra ngày 2026-11-04)
+
+> **Thành viên khác phải cài đúng .NET SDK ghi ở đây.** `global.json` ghim
+> `10.0.403`; nếu máy không có bản SDK này (hoặc mới hơn) thì `dotnet restore` /
+> `dotnet build` **sẽ fail ngay** với lỗi *"The SDK 'x' specified could not be
+> found"* / SDK resolver. Tải .NET 10 SDK tại
+> <https://dotnet.microsoft.com/download/dotnet/10.0>. Không nâng/hạ SDK riêng
+> trên máy mình rồi sửa `global.json` — bàn với cả nhóm trước.
+
+### SDK & runtime trên máy dev hiện tại
+
+| Hạng mục                     | Giá trị                                      |
+|------------------------------|----------------------------------------------|
+| `dotnet --version`           | **10.0.403**                                 |
+| SDK đã cài                   | 10.0.203, 10.0.403                           |
+| Runtime `Microsoft.NETCore.App`     | 10.0.7, 10.0.14                       |
+| Runtime `Microsoft.AspNetCore.App`  | 10.0.7, 10.0.14                       |
+| **Không có .NET 8 SDK/runtime** | nên chưa thể target `net8.0` (xem mục Stack) |
+
+`global.json` ở gốc repo — **đã có**, không cần tạo thêm:
+
+```json
+{
+  "sdk": {
+    "rollForward": "latestMajor",
+    "version": "10.0.403"
+  }
+}
+```
+
+Lưu ý: `rollForward: latestMajor` nghĩa là máy chỉ có SDK **mới hơn** (kể cả major
+khác, ví dụ .NET 11) vẫn build được; ngược lại máy có SDK **cũ hơn** 10.0.403 thì
+fail. Muốn ghim chặt theo đúng feature band thì đổi sang `latestFeature`.
+
+### TargetFramework
+
+**Tất cả 14 project đều `net10.0`.** Giá trị này đến từ `Directory.Build.props`
+ở gốc repo (cùng với `Nullable=enable`, `ImplicitUsings=enable`,
+`TreatWarningsAsErrors=false`). 5 project test khai báo lại `net10.0` trong
+`<PropertyGroup>` của chính nó (trùng giá trị, dư nhưng vô hại — do template
+`dotnet new xunit` sinh ra):
+
+| Project | TargetFramework | Nguồn |
+|---|---|---|
+| `EnviroWatch.Common` | net10.0 | Directory.Build.props |
+| `EnviroWatch.Contracts` | net10.0 | Directory.Build.props |
+| `EnviroWatch.Gateway` | net10.0 | Directory.Build.props |
+| `EnviroWatch.Identity.Api` | net10.0 | Directory.Build.props |
+| `EnviroWatch.Identity.Api.Tests` | net10.0 | khai báo trong csproj |
+| `EnviroWatch.Ingestion.Worker` | net10.0 | Directory.Build.props |
+| `EnviroWatch.Ingestion.Worker.Tests` | net10.0 | khai báo trong csproj |
+| `EnviroWatch.Environmental.Api` | net10.0 | Directory.Build.props |
+| `EnviroWatch.Environmental.Api.Tests` | net10.0 | khai báo trong csproj |
+| `EnviroWatch.Alert.Worker` | net10.0 | Directory.Build.props |
+| `EnviroWatch.Alert.Worker.Tests` | net10.0 | khai báo trong csproj |
+| `EnviroWatch.Notification.Worker` | net10.0 | Directory.Build.props |
+| `EnviroWatch.Notification.Worker.Tests` | net10.0 | khai báo trong csproj |
+| `EnviroWatch.IntegrationTests` | net10.0 | Directory.Build.props |
+
+### Phiên bản package chính
+
+Chưa dùng Central Package Management (`Directory.Packages.props`), nên version
+được khai báo lặp ở từng csproj. **Khi nâng version phải sửa tất cả các chỗ** —
+hiện các con số dưới đây đang đồng nhất, giữ nguyên như vậy.
+
+| Package | Version | Project dùng |
+|---|---|---|
+| `MassTransit` | **8.3.4** | Identity.Api, Environmental.Api, Ingestion.Worker, Alert.Worker, Notification.Worker |
+| `MassTransit.RabbitMQ` | **8.3.4** | 5 project như trên |
+| `Microsoft.EntityFrameworkCore` | **10.0.0** | Identity.Api, Environmental.Api, Alert.Worker, Notification.Worker |
+| `Microsoft.EntityFrameworkCore.Design` | **10.0.0** | Identity.Api, Environmental.Api (Alert.Worker **chưa có** — xem TODO migrations) |
+| `Npgsql.EntityFrameworkCore.PostgreSQL` | **10.0.0** | Identity.Api, Environmental.Api, Alert.Worker, Notification.Worker |
+| `Serilog.AspNetCore` | **9.0.0** | Common |
+| `Serilog.Extensions.Hosting` | **9.0.0** | Ingestion.Worker, Alert.Worker, Notification.Worker |
+| `Serilog.Settings.Configuration` | **9.0.0** | Common + 3 worker |
+| `Serilog.Sinks.Console` | **6.0.0** | Common + 3 worker |
+| `Serilog.Enrichers.Environment` | **3.0.1** | Common |
+| `Yarp.ReverseProxy` | **2.3.0** | Gateway |
+| `Microsoft.AspNetCore.Authentication.JwtBearer` | **10.0.0** | Gateway, Identity.Api |
+| `Microsoft.Extensions.Hosting` | **10.0.0** | 3 worker |
+| `Microsoft.Extensions.Http` | **10.0.0** | Ingestion.Worker |
+| `BCrypt.Net-Next` | **4.0.3** | Identity.Api |
+| `MailKit` | **4.8.0** | Notification.Worker |
+| `xunit` | **2.9.3** | cả 6 project test |
+| `xunit.runner.visualstudio` | **3.1.4** | cả 6 project test |
+| `Microsoft.NET.Test.Sdk` | **17.14.1** | cả 6 project test |
+| `coverlet.collector` | **6.0.4** | cả 6 project test |
+| `Testcontainers.PostgreSql` | **4.0.0** | IntegrationTests |
+| `Testcontainers.RabbitMq` | **4.0.0** | IntegrationTests |
+
+### Docker base image
+
+Mọi Dockerfile dùng **2 stage** với cùng một cặp tag — build bằng SDK, chạy bằng
+ASP.NET runtime:
+
+| Stage | Image |
+|---|---|
+| `build` | `mcr.microsoft.com/dotnet/sdk:10.0` |
+| `runtime` | `mcr.microsoft.com/dotnet/aspnet:10.0` |
+
+Áp dụng cho cả 6 Dockerfile: Gateway, Identity.Api, Environmental.Api,
+Ingestion.Worker, Alert.Worker, Notification.Worker.
+
+**Vì sao 3 worker cũng dùng `aspnet:10.0` chứ không phải `runtime:10.0`:**
+`EnviroWatch.Common` có `<FrameworkReference Include="Microsoft.AspNetCore.App" />`,
+mà cả 3 worker đều reference Common → container nền `runtime:10.0` thiếu shared
+framework ASP.NET Core và app chết lúc startup. **Đừng đổi lại thành `runtime:10.0`**
+khi nào worker còn phụ thuộc Common.
+
+Image hạ tầng (xem `docker-compose.yml`): `postgres:16-alpine`,
+`rabbitmq:3.13-management-alpine`, MailHog.
+
 ## Cấu trúc thư mục
 
 ```
