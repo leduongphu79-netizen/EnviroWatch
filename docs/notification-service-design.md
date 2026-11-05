@@ -673,7 +673,10 @@ Mail đó gửi cho người đăng ký đúng vùng thì là hành vi đúng. K
 | MailKit 4.8.0 | GHSA-9j88-vvj5-vhgr — không xóa buffer sau STARTTLS ⇒ MitM hạ cấp SASL | 4.16.0 | Chỉ khi `Smtp:UseStartTls=true` (MailHog: `false`) |
 | System.Security.Cryptography.Pkcs 8.0.0 (bắc cầu qua MimeKit) | GHSA-846f-f764-76mx, GHSA-2fmv-rv2c-59x7 — DoS khi verify/decode CMS | 8.0.2 | Không (service không verify S/MIME) |
 
-Đề xuất: nâng MailKit lên ≥ 4.16.0 (kéo MimeKit ≥ 4.16) trong một commit riêng trước khi dùng SMTP thật; cập nhật bảng package ở CLAUDE.md. **Chưa làm** — cần đồng ý.
+**Đã xử lý (chủ dự án duyệt): MailKit 4.8.0 → 4.18.2** (kéo MimeKit 4.18.2, System.Security.Cryptography.Pkcs 10.0.13,
+BouncyCastle.Cryptography 2.7.0). 4.18.2 là bản thấp nhất hết CẢ BA nhóm cảnh báo chỉ bằng một dòng: MimeKit 4.16.0–4.18.1
+trên net10.0 vẫn kéo Pkcs 10.0.0 (nằm trong khoảng bị ảnh hưởng 10.0.0–10.0.12). Lớp chặn địa chỉ ở §5.4 **được giữ**
+(phòng thủ nhiều lớp). `dotnet list package --vulnerable`: Notification.Worker, Notification.Worker.Tests sạch.
 
 ### 13.4 Kết quả test Bước 2
 
