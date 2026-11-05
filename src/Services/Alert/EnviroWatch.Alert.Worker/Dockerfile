@@ -11,7 +11,7 @@ COPY src/BuildingBlocks/ src/BuildingBlocks/
 COPY src/Services/Alert/EnviroWatch.Alert.Worker/ src/Services/Alert/EnviroWatch.Alert.Worker/
 RUN dotnet publish src/Services/Alert/EnviroWatch.Alert.Worker/EnviroWatch.Alert.Worker.csproj -c Release -o /app --no-restore
 
-FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 COPY --from=build /app ./
 ENV DOTNET_ENVIRONMENT=Production
