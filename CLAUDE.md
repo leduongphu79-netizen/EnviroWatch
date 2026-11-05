@@ -103,7 +103,7 @@ hiện các con số dưới đây đang đồng nhất, giữ nguyên như vậ
 | `Microsoft.Extensions.Hosting` | **10.0.0** | 3 worker |
 | `Microsoft.Extensions.Http` | **10.0.0** | Ingestion.Worker |
 | `BCrypt.Net-Next` | **4.0.3** | Identity.Api |
-| `MailKit` | **4.8.0** | Notification.Worker |
+| `MailKit` | **4.18.2** | Notification.Worker (kéo MimeKit 4.18.2, System.Security.Cryptography.Pkcs 10.0.13; nâng từ 4.8.0 ngày 2026-11-05 vì GHSA-9j88 / GHSA-g7hc) |
 | `xunit` | **2.9.3** | cả 6 project test |
 | `xunit.runner.visualstudio` | **3.1.4** | cả 6 project test |
 | `Microsoft.NET.Test.Sdk` | **17.14.1** | cả 6 project test |
@@ -144,6 +144,8 @@ docker-compose.yml
 scripts/init-db/init-multiple-dbs.sh   # tạo 4 database khi Postgres khởi động lần đầu
 .github/workflows/ci.yml
 docs/
+tools/
+  publish-event.mjs              # publish thủ công event (RabbitMQ Management API + envelope MassTransit)
 src/
   BuildingBlocks/
     EnviroWatch.Contracts/       # 3 event records + EnviroMetrics + RegionCatalog
@@ -167,7 +169,7 @@ src/
       EnviroWatch.Notification.Worker/    # worker
       EnviroWatch.Notification.Worker.Tests/
 tests/
-  EnviroWatch.IntegrationTests/
+  EnviroWatch.IntegrationTests/  # contract shape + đối chiếu chéo bảng luật Alert↔Notification + bảng của tools/
 ```
 
 ## Port map (dev — host → container)
@@ -364,6 +366,43 @@ Thiết kế + mọi quyết định đã chốt: `docs/ingestion-service-design
   `docker compose run --rm --no-deps ingestion-worker --smoke <slug>`. Muốn kiểm tra token không rò
   thì đếm **bên trong container** và chỉ in con số.
 
+## Notification Service (Phase 1 — đã xong)
+
+Thiết kế + quyết định đã chốt: `docs/notification-service-design.md` (§13).
+
+- **Project test: `EnviroWatch.Notification.Worker.Tests`** — 113 test (SMTP giả `RecordingEmailSender`, MassTransit
+  test harness in-memory, 15 test trên Postgres thật). Cần `docker compose up -d postgres`; database riêng
+  `notification_test_<guid>` (DROP khi xong), **không** chạm `notification_db`, RabbitMQ hay MailHog.
+- **Cấu trúc:** `Domain/` thuần (`AlertNoticeFactory` whitelist, `AlertKey`, `RecipientSelector`, `NotificationPlanner`,
+  `EmailRenderer`, `DeliveryDispatcher`, `AlertNotificationService`, `RetrySweepRunner`, `InMemory/`), `Data/` (Npgsql trực
+  tiếp + `NotificationDbBootstrapper`, `SubscriptionSeeder`), `Email/` (MailKit), `Messaging/` (queue `notification-alerts`),
+  `Hosting/` (`RetrySweeperService`).
+- **Người nhận:** bảng `subscriptions` cục bộ (read model). Phase 1 seed 3 người demo **chỉ `@envirowatch.local`** từ
+  `Notification:Seed` (Alice: Hà Nội warning; Bao: Hà Nội critical; Chi: HCMC). Phase 2: tắt seed, thêm consumer event của
+  Identity — consumer cảnh báo không đổi.
+- **Bảng luật đông cứng `Domain/AlertRuleDisplay.cs`** là bản sao của Alert (contract không có tên luật / advice luật đơn /
+  comparator). ⚠️ **Đổi luật bên Alert thì phải đổi ở đây** — `AlertRuleTableCrossCheckTests` (IntegrationTests) đỏ nếu lệch.
+- **Chống trùng:** khóa = `(RuleId, RegionId, Timestamp)` (Alert gán `Timestamp = Since` của đợt), cắt micro giây;
+  `UNIQUE` + `ON CONFLICT DO NOTHING`. Mỗi delivery được **claim nguyên tử** (`UPDATE … RETURNING`, sweeper
+  `FOR UPDATE SKIP LOCKED`) nên retry MassTransit và sweeper không bao giờ cùng gửi một mail.
+- **Retry:** MassTransit 5 lần (5s/15s/30s/60s/120s) → `notification-alerts_error`; `RetrySweeper` (mặc định 5 phút) gửi lại
+  `failed`; tổng tối đa `Notification:Delivery:MaxAttempts` = 10, quá `MaxAge` 6 giờ → `abandoned`. Lỗi SMTP 5xx người
+  nhận → `rejected`, không thử lại. Một người lỗi không chặn người khác.
+- **Rate limit:** cooldown 60 phút theo (người nhận, luật, vùng) → delivery `suppressed` + lý do trong `detail`; thông báo
+  in-app vẫn tạo. **Không có mail "đã hết cảnh báo"** (contract không có `AlertResolved`).
+- **Email:** tiếng Anh, text + HTML (HtmlEncode), giờ UTC; `MimeMessageFactory` chặn địa chỉ người nhận không an toàn
+  (giữ cả sau khi nâng MailKit). Log chỉ có email đã che (`a***@domain`).
+- **Cấu hình (`.env` → compose):** `NOTIFICATION_EMAIL_COOLDOWN` (01:00:00), `NOTIFICATION_RETRY_SWEEP_INTERVAL` (00:05:00),
+  `NOTIFICATION_SEED_ENABLED` (true). Muốn đổi tạm khi test thì đặt biến môi trường của shell, không sửa `.env`.
+- **Publish thủ công:** `node tools/publish-event.mjs <alert|composite|measurement> …` (xem đầu file; `--repeat`, `--dry-run`).
+- **Đã chạy end-to-end** (Bước 3a–3c, 2026-11-05): mail đúng nội dung; publish trùng 4 lần → 1 mail; cùng luật trong 60 phút →
+  `suppressed`; tắt MailHog → 6 lần thử → `_error` → bật lại → sweeper gửi đúng 1 lần (`sent/7`); MeasurementRecorded Hà Nội
+  aqi=162 + humidity=92 → Alert raise 2 → Alice 2 mail, Bao/Chi 0; publish lại ×3 → không gì mới; hạ về bình thường →
+  2 `resolved`, 0 mail, 0 event trên bus.
+- **Lưu ý MailHog:** lưu mail trong bộ nhớ — dừng container là mất mail.
+- **TODO (chore(deps) sau):** `System.Security.Cryptography.Pkcs` 9.0.0 (Environmental.Api, Identity.Api, qua
+  `Microsoft.EntityFrameworkCore.Design`) và `SSH.NET` 2023.0.0 (IntegrationTests, qua Testcontainers 4.0.0) còn cảnh báo.
+
 ## Lưu ý khi build Docker
 
 Repo có `.dockerignore` loại `**/bin/` và `**/obj/`. **Đừng xóa nó.** Các Dockerfile dùng
@@ -378,7 +417,8 @@ build chết với `NETSDK1064: Package ... was not found`.
 - ~~Ingestion: Open-Meteo + WAQI client + simulated fallback.~~ **đã xong (Phase 1)** — đang
   publish `MeasurementRecorded` và Alert Worker đã nhận/xử lý end-to-end.
 - Environmental: lưu time-series + GET current/historical.
-- Notification: template email, MailKit → MailHog, lưu lịch sử. Consume `AlertTriggered` +
-  `CompositeAlertTriggered`.
+- ~~Notification: template email, MailKit → MailHog, lưu lịch sử. Consume `AlertTriggered` +
+  `CompositeAlertTriggered`.~~ **đã xong (Phase 1)** — Phase 2: nguồn subscription từ Identity, API đọc `notifications`
+  cho Vue, (nếu thêm `AlertResolved` vào Contracts) mail hết cảnh báo.
 - Gateway: JWT validation + rate limit middleware.
 - Frontend Vue 3 + Vite.
