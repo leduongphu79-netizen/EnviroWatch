@@ -132,6 +132,9 @@ services:
       RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
       Smtp__Host: mailhog
       Smtp__Port: 1025
+      Notification__EmailCooldown: ${NOTIFICATION_EMAIL_COOLDOWN:-01:00:00}
+      Notification__RetrySweep__Interval: ${NOTIFICATION_RETRY_SWEEP_INTERVAL:-00:05:00}
+      Notification__Seed__Enabled: ${NOTIFICATION_SEED_ENABLED:-true}
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
