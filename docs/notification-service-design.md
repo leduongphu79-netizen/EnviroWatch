@@ -1,6 +1,7 @@
 # Notification Service — Thiết kế (Phase 1)
 
-> **Bản nháp thiết kế (Bước 1), chưa viết code C#. Chờ chủ dự án duyệt các câu hỏi ở §12.**
+> **Thiết kế đã được chủ dự án duyệt (§13). Bước 2 (logic thuần + test, 113 test) đã code.**
+> Những chỗ Bước 2 đổi so với bản nháp được đánh dấu *(Bước 2)* và tổng hợp ở §13.2.
 > Nguồn tham chiếu: `prototype/src/alerts.js` (nội dung luật), `prototype/src/app.js`
 > (`onRaised` → "would be sent by Notification Service"), `docs/alert-service-design.md`.
 > Event contract (`EnviroWatch.Contracts.Events`) **không thay đổi**. Tên vùng lấy từ
@@ -106,9 +107,9 @@ CREATE INDEX IF NOT EXISTS ix_subscriptions_region ON subscriptions (region_id) 
   "Seed": {
     "Enabled": true,
     "Subscriptions": [
-      { "UserId": "c0000001-0000-4000-8000-000000000001", "Email": "alice@envirowatch.test", "Name": "Alice", "Region": "hanoi", "MinSeverity": "warning" },
-      { "UserId": "c0000001-0000-4000-8000-000000000002", "Email": "bao@envirowatch.test",   "Name": "Bao",   "Region": "hanoi", "MinSeverity": "critical" },
-      { "UserId": "c0000001-0000-4000-8000-000000000003", "Email": "chi@envirowatch.test",   "Name": "Chi",   "Region": "hcmc",  "MinSeverity": "warning" }
+      { "UserId": "c0000001-0000-4000-8000-000000000001", "Email": "alice@envirowatch.local", "Name": "Alice", "Region": "hanoi", "MinSeverity": "warning" },
+      { "UserId": "c0000001-0000-4000-8000-000000000002", "Email": "bao@envirowatch.local",   "Name": "Bao",   "Region": "hanoi", "MinSeverity": "critical" },
+      { "UserId": "c0000001-0000-4000-8000-000000000003", "Email": "chi@envirowatch.local",   "Name": "Chi",   "Region": "hcmc",  "MinSeverity": "warning" }
     ]
   }
 }
@@ -119,7 +120,7 @@ CREATE INDEX IF NOT EXISTS ix_subscriptions_region ON subscriptions (region_id) 
 - Upsert theo `(user_id, region_id)`. `id` của subscription sinh tất định từ hai giá trị đó
   (UUID v5), nên restart không tạo bản ghi mới.
 - **Seed chỉ thêm hoặc cập nhật, không xóa.** Bỏ một dòng khỏi cấu hình **không** xóa đăng ký trong DB (tránh mất dữ liệu ngoài ý muốn). Muốn tắt thì đặt `Enabled: false` trên dòng đó.
-- Domain `.test` là TLD dành riêng (RFC 2606), nên không bao giờ thành địa chỉ thật nếu lỡ trỏ SMTP ra ngoài.
+- *(Bước 2)* Địa chỉ demo **chỉ** dạng `@envirowatch.local` (điều kiện của chủ dự án). `.local` không phải domain công khai, nên không thành địa chỉ thật nếu lỡ trỏ SMTP ra ngoài. Test `Demo_subscribers_only_use_fake_envirowatch_local_addresses` đọc `appsettings.json` thật và đỏ nếu có địa chỉ khác.
 - Bộ seed được chọn để Bước 3c có đủ ca: Alice (Hà Nội, warning) nhận cả hai mail; Bao (Hà Nội,
   critical) **không nhận** vì hai luật của kịch bản đều là `warning`; Chi (HCMC) **không nhận** vì khác vùng.
 
@@ -175,13 +176,21 @@ Lựa chọn thay thế:
 
 ### 3.3 Đồng thời và giới hạn đã biết
 
-- Endpoint dùng `UsePartitioner(…, hash(RuleId, RegionId))`, giống Alert. Hai bản sao của cùng một
+- Endpoint dùng `UsePartitioner` theo `RegionId` (*(Bước 2)* một partitioner dùng chung cho cả hai loại event, nên truy vấn cooldown của một vùng cũng không bị race), giống Alert. Hai bản sao của cùng một
   đợt cảnh báo không bao giờ được xử lý song song **trong một instance**. Phase 1 chỉ chạy một instance.
 - **Exactly-once qua SMTP là không thể.** Nếu SMTP đã nhận mail nhưng container chết trước khi kịp
   `MarkSent`, lần giao lại sẽ gửi lần hai. Cửa sổ này chỉ vài mili giây. Chấp nhận và ghi rõ là hạn chế.
-- Chạy nhiều instance (Phase 2): thêm bước "claim" nguyên tử
-  (`UPDATE ... SET status='sending', claimed_at=now() WHERE id=@id AND status IN ('pending','failed')`
-  kèm lease hết hạn). Phase 1 chưa cần.
+- *(Bước 2, điều kiện bổ sung 1)* **Claim nguyên tử đã làm ngay ở Phase 1**, vì sweeper (§6.3) và retry
+  MassTransit là hai đường cùng gửi được một delivery. Mỗi claim là **một** câu
+  `UPDATE notification_deliveries SET status='sending', attempts=attempts+1, claimed_at=@now ... WHERE ... AND
+  (status IN ('pending','failed') OR (status='sending' AND claimed_at < @now - ClaimLease)) RETURNING ...`.
+  Ở READ COMMITTED, câu UPDATE thứ hai trên cùng dòng chờ câu thứ nhất commit rồi đánh giá lại `WHERE` trên
+  phiên bản mới (đã `sending`) nên không khớp. Sweeper chọn dòng bằng CTE `FOR UPDATE SKIP LOCKED`. Mọi
+  `Mark*` có `AND status='sending'`. `attempts < MaxAttempts` nằm ngay trong `WHERE` của claim, áp chung cho
+  hai đường. `sending` quá `ClaimLease` (worker chết giữa chừng) được claim lại.
+  Test: `ClaimContentionTests` (20 claim đồng thời × 10 vòng ⇒ đúng 1 bên mỗi vòng; consumer + sweeper chạy
+  song song với SMTP chậm 300 ms ⇒ đúng 1 mail). Đã thử đột biến (bỏ điều kiện trạng thái khỏi claim): cả
+  3 test liên quan đều đỏ.
 
 ## 4. Kênh gửi và lược đồ bảng (yêu cầu c)
 
@@ -219,29 +228,38 @@ CREATE INDEX IF NOT EXISTS ix_notifications_user_unread
 CREATE TABLE IF NOT EXISTS notification_deliveries (
   id               uuid        PRIMARY KEY,           -- dùng làm Message-Id email: <id@envirowatch.local>
   notification_id  uuid        NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
-  channel          text        NOT NULL CHECK (channel IN ('email')),
+  channel          text        NOT NULL DEFAULT 'email' CHECK (channel IN ('email')),
   recipient        text        NOT NULL,              -- email lúc gửi (snapshot). KHÔNG bao giờ log nguyên văn
+  recipient_name   text        NOT NULL DEFAULT '',   -- (Bước 2) bản chụp email để sweeper gửi lại đúng nội dung
+  subject          text        NOT NULL,              -- (Bước 2)
+  body_text        text        NOT NULL,              -- (Bước 2)
+  body_html        text        NOT NULL,              -- (Bước 2)
+  alert_tag        text        NOT NULL,              -- (Bước 2) giá trị header X-EnviroWatch-Alert
   status           text        NOT NULL
-                   CHECK (status IN ('pending','sent','failed','rejected','suppressed','abandoned')),
-  attempts         integer     NOT NULL DEFAULT 0,
-  last_error       text        NULL,                  -- đã Redact (không có địa chỉ email)
+                   CHECK (status IN ('pending','sending','sent','failed','rejected','suppressed','abandoned')),
+  attempts         integer     NOT NULL DEFAULT 0,    -- tăng lúc CLAIM (cả consumer lẫn sweeper)
+  detail           text        NULL,                  -- (Bước 2, thay last_error) lỗi đã Redact HOẶC lý do suppressed/abandoned
   created_at       timestamptz NOT NULL,
   last_attempt_at  timestamptz NULL,
+  claimed_at       timestamptz NULL,                  -- (Bước 2) lease của trạng thái 'sending'
   sent_at          timestamptz NULL,
   CONSTRAINT ux_deliveries_notification_channel UNIQUE (notification_id, channel)
 );
-CREATE INDEX IF NOT EXISTS ix_deliveries_retry
-  ON notification_deliveries (status, last_attempt_at) WHERE status = 'failed';
+CREATE INDEX IF NOT EXISTS ix_deliveries_open
+  ON notification_deliveries (created_at) WHERE status IN ('pending','failed','sending');
+CREATE INDEX IF NOT EXISTS ix_deliveries_sent
+  ON notification_deliveries (sent_at) WHERE status = 'sent';
 ```
 
 | status | Nghĩa | Còn gửi nữa không |
 |---|---|---|
 | `pending` | Vừa lập kế hoạch, chưa thử lần nào | Có |
+| `sending` | *(Bước 2)* Đã được claim nguyên tử, đang gửi. Quá `ClaimLease` thì được claim lại | Chỉ bên đã claim |
 | `sent` | SMTP đã nhận (`250 OK`) | Không |
 | `failed` | Lỗi tạm thời (kết nối, timeout, 4xx) | Có: MassTransit retry, sau đó `RetrySweeper` (§6.3) |
 | `rejected` | Lỗi vĩnh viễn (5xx với người nhận, ví dụ `550 mailbox unavailable`) | Không |
-| `suppressed` | Bị cooldown (§7). In-app vẫn có | Không |
-| `abandoned` | Sweeper bỏ cuộc (quá số lần hoặc quá cũ) | Không |
+| `suppressed` | Bị cooldown (§7). In-app vẫn có. `detail` ghi rõ `cooldown: email for rule '<code>' in <slug> already sent at <UTC> (cooldown <dur>)` | Không |
+| `abandoned` | Hết `MaxAttempts` (đặt ngay ở lần lỗi cuối) hoặc quá `MaxAge` (sweeper); `detail` = lý do + lỗi cuối | Không |
 
 - Tách deliveries ra bảng riêng (thay vì thêm cột `email_status` vào `notifications`) để Phase 2
   thêm kênh khác chỉ bằng một giá trị `channel` mới, không phải sửa bảng.
@@ -357,6 +375,12 @@ public interface IEmailSender
 public sealed record OutgoingEmail(Guid DeliveryId, string To, string ToName, string Subject, string TextBody, string HtmlBody);
 ```
 
+- *(Bước 2)* **Chặn địa chỉ người nhận trước khi dựng `MailboxAddress`**: `MimeMessageFactory` chỉ nhận
+  addr-spec đơn giản (không ký tự điều khiển, không `"`, `<>`, `,;`, dấu cách, `()\`), sai thì
+  `PermanentEmailException` ⇒ `rejected`. Lý do: **GHSA-g7hc-96xr-gvvx** — MimeKit ≤ 4.15.0 chấp nhận CR/LF trong
+  quoted local-part và `SmtpClient` ghi nguyên vào `RCPT TO` ⇒ chèn lệnh SMTP. Repo đang dùng MimeKit/MailKit
+  **4.8.0** (bị ảnh hưởng). Validator seed chặn cùng quy tắc lúc startup; lớp chặn ở factory bảo vệ cả dữ liệu
+  Phase 2 từ Identity. Test: `Factory_rejects_unsafe_recipient_addresses_as_permanent`. Nâng package: §13.3.
 - `SmtpEmailSender` (MailKit): connect → send → disconnect cho mỗi mail. Mở kết nối lại mỗi lần
   là đơn giản và đủ, vì lưu lượng thấp (tối đa vài chục mail mỗi đợt cảnh báo). Timeout `Smtp:Timeout`.
 - Phân loại lỗi: `SmtpCommandException` với mã 5xx cho **người nhận** (`RecipientNotAccepted`) là
@@ -409,8 +433,8 @@ mỗi Notification:RetrySweep:Interval (mặc định 00:05:00):
   rows = deliveries WHERE status='failed'
                      AND last_attempt_at < now() - Interval
   foreach d in rows:
-      if d.attempts >= MaxAttempts (10) or d.created_at < now() - MaxAge (06:00:00): MarkAbandoned(d)
-      else: render lại từ notifications.payload → send → MarkSent / MarkFailed / MarkRejected
+      if d.attempts >= Delivery:MaxAttempts (10) or d.created_at < now() - Delivery:MaxAge (06:00:00): MarkAbandoned(d)
+      else: claim nguyên tử (SKIP LOCKED) → gửi BẢN CHỤP subject/body đã lưu ở delivery (Bước 2) → MarkSent / MarkFailed / MarkRejected
 ```
 
 - Nguồn sự thật là **DB, không phải error queue**. Message trong `_error` vẫn được giữ để theo dõi.
@@ -468,8 +492,10 @@ số luật (11), chứ không bởi số measurement. Rủi ro còn lại là *
 | `Smtp:Timeout` | `00:00:10` | — | mới |
 | `Notification:EmailCooldown` | `01:00:00` | `Notification__EmailCooldown: ${NOTIFICATION_EMAIL_COOLDOWN:-01:00:00}` | mới, §7 |
 | `Notification:RetrySweep:Interval` | `00:05:00` | `Notification__RetrySweep__Interval: ${NOTIFICATION_RETRY_SWEEP_INTERVAL:-00:05:00}` | mới, §6.3 |
-| `Notification:RetrySweep:MaxAttempts` | `10` | — | |
-| `Notification:RetrySweep:MaxAge` | `06:00:00` | — | |
+| `Notification:Delivery:MaxAttempts` | `10` | — | *(Bước 2, đổi tên)* áp CHUNG cho consumer và sweeper |
+| `Notification:Delivery:MaxAge` | `06:00:00` | — | *(Bước 2, đổi tên)* |
+| `Notification:Delivery:ClaimLease` | `00:02:00` | — | *(Bước 2, mới)* > `Smtp:Timeout` |
+| `Notification:RetrySweep:Enabled` / `BatchSize` | `true` / `50` | — | *(Bước 2, mới)* |
 | `Notification:Seed:Enabled` | `true` | `Notification__Seed__Enabled: ${NOTIFICATION_SEED_ENABLED:-true}` | mới, §2.3 |
 | `Notification:Seed:Subscriptions` | 3 dòng demo | — (mảng, chỉ trong `appsettings.json`) | |
 
@@ -479,11 +505,11 @@ số luật (11), chứ không bởi số measurement. Rủi ro còn lại là *
 
 ### 9.2 Log, che email
 
-- `EmailMask.Mask("alice@envirowatch.test")` → `a***@envirowatch.test`: giữ ký tự đầu của local
+- `EmailMask.Mask("alice@envirowatch.local")` → `a***@envirowatch.local`: giữ ký tự đầu của local
   part và domain. Local part chỉ có một ký tự thì thành `*@domain`. Chuỗi không phải email thì thành `***`.
 - Log luôn kèm `subscription_id` (Guid) để truy vết mà không cần địa chỉ.
 - `Redact(string)`: thay **mọi chuỗi trông như email** bằng bản đã che (regex) trong message lỗi
-  SMTP trước khi log hoặc ghi `last_error`. Ví dụ server trả `550 <alice@x.test>: Recipient rejected`.
+  SMTP trước khi log hoặc ghi `detail`. Ví dụ server trả `550 <alice@x.test>: Recipient rejected`.
 - Không bật protocol logger của MailKit (nó in lệnh `RCPT TO:<…>` và có thể cả AUTH).
 - Mỗi sự kiện ghi đúng **1 dòng Information**, ví dụ:
   `AlertTriggered aqi-unhealthy (warning) Hanoi since 08:15Z: 1 recipient(s) — 1 sent, 0 failed, 0 suppressed, 0 skipped(already sent)`.
@@ -601,7 +627,7 @@ Mail đó gửi cho người đăng ký đúng vùng thì là hành vi đúng. K
    `AlertRuleCatalog` dùng chung như `RegionCatalog`. Đây là thêm mới, không sửa event, nhưng vẫn là
    thay đổi Contracts phải báo nhóm, và Alert phải refactor theo. (C) Thêm `RuleName`/`Advice` vào
    `AlertTriggered`: sửa contract đông cứng, **không đề xuất**.
-2. **Seed người nhận**: 3 người demo ở §2.3 (`@envirowatch.test`), `Seed:Enabled=true` cả trong compose (Production) cho Phase 1. **Mặc định: đồng ý.**
+2. **Seed người nhận**: 3 người demo ở §2.3 (`@envirowatch.local`), `Seed:Enabled=true` cả trong compose (Production) cho Phase 1. **Mặc định: đồng ý.**
 3. **Test Postgres cô lập (`notification_test_<guid>`) làm luôn ở Bước 2** (chỉ cần `postgres` chạy, chưa chạm RabbitMQ/MailHog). **Mặc định: có.** Nếu muốn Bước 2 hoàn toàn không Docker thì dời sang đầu Bước 3.
 4. **Cooldown email 60 phút theo (người nhận, luật)**. **Mặc định: 60 phút**, in-app vẫn tạo. Có thể đặt `0` để tắt.
 5. **Giờ trong mail chỉ UTC** (`RegionCatalog` không có múi giờ). **Mặc định: UTC.** Muốn giờ địa phương thì phải thêm trường timezone vào `Region` (thay đổi Contracts) hoặc dùng bảng cục bộ.
@@ -610,3 +636,67 @@ Mail đó gửi cho người đăng ký đúng vùng thì là hành vi đúng. K
 8. **Bước 3b**: message còn lại trong `notification-alerts_error` sau ca tắt MailHog. **Mặc định: báo số lượng rồi hỏi trước khi purge** (chỉ queue `_error` của Notification).
 9. **API đọc `notifications` cho Vue (Phase 2)**: worker không HTTP. **Mặc định: để Phase 2 quyết**, ghi nhận 2 hướng: thêm HTTP vào Notification (đổi quyết định kiến trúc 2), hoặc tách `Notification.Api` đọc cùng DB.
 10. **Một queue `notification-alerts` cho cả hai event** (một error queue). **Mặc định: một queue.** Thay thế: hai queue riêng cho từng loại event.
+
+## 13. Quyết định đã chốt và kết quả Bước 2
+
+### 13.1 Quyết định (chủ dự án duyệt sau commit 3b5fc5c)
+
+| Câu | Quyết định |
+|---|---|
+| 1 | Bảng đông cứng `Domain/AlertRuleDisplay.cs` chép từ Alert (Guid, code, tên, severity, advice, metric/comparator/ngưỡng từng điều kiện). Test đối chiếu chéo `tests/EnviroWatch.IntegrationTests/AlertRuleTableCrossCheckTests` **đỏ khi luật Alert đổi mà Notification không đổi** (đã thử: đổi ngưỡng 151→150 và đổi advice một luật ⇒ đỏ). Không đổi Contracts. |
+| 2 | (mặc định) Seed 3 người demo, `Seed:Enabled=true` cả trong compose. Địa chỉ **chỉ** `@envirowatch.local` (điều kiện 3). |
+| 3 | Có: test Postgres cô lập `notification_test_<guid>` ngay ở Bước 2. |
+| 4 | (mặc định) Cooldown email 60 phút theo (người nhận, luật, vùng); delivery bị chặn ghi `suppressed` + lý do (điều kiện 4); in-app vẫn tạo. |
+| 5 | (mặc định) Giờ trong mail chỉ UTC. |
+| 6 | (mặc định) MassTransit retry 5 lần (5s/15s/30s/60s/120s) → `_error`; sweeper mỗi 5 phút; tối đa 10 lần **tổng** (cả hai đường); bỏ cuộc sau 6 giờ. |
+| 7 | (mặc định) Email multipart text + HTML (mọi giá trị qua `HtmlEncode`). |
+| 8 | (mặc định) Bước 3b: báo số message trong `notification-alerts_error`, hỏi trước khi purge. |
+| 9 | (mặc định) API đọc `notifications` cho Vue: để Phase 2 quyết. |
+| 10 | (mặc định) Một queue `notification-alerts` cho cả hai event. |
+
+### 13.2 Thay đổi so với bản nháp (do điều kiện bổ sung của chủ dự án)
+
+1. **Claim nguyên tử ngay ở Phase 1** (trạng thái mới `sending`, cột `claimed_at`, `ClaimLease`) — §3.3.
+2. **Delivery lưu bản chụp email** (`subject`, `body_text`, `body_html`, `recipient_name`, `alert_tag`) để sweeper gửi lại đúng nội dung mà không phải render lại.
+3. Cột `last_error` đổi thành `detail` (lỗi đã che email **hoặc** lý do `suppressed` / `abandoned`).
+4. Khóa cấu hình `RetrySweep:MaxAttempts/MaxAge` đổi thành `Delivery:MaxAttempts/MaxAge` (áp chung hai đường) + `Delivery:ClaimLease`.
+5. Lớp chặn địa chỉ người nhận trong `MimeMessageFactory` (GHSA-g7hc-96xr-gvvx) — §5.4.
+6. Store Postgres viết bằng Npgsql trực tiếp (không qua EF) để kiểm soát chính xác SQL claim; `NotificationDbContext` chỉ còn dùng cho `EnsureCreatedAsync` (bảng Phase 0).
+
+### 13.3 Để ngỏ: lỗ hổng package (cần chủ dự án quyết — QUY TẮC 2)
+
+`dotnet build` báo NU1902/NU1903 cho package **đã có từ Phase 0**:
+
+| Package (đang dùng) | Advisory | Bản vá | Ảnh hưởng Notification |
+|---|---|---|---|
+| MimeKit 4.8.0 | GHSA-g7hc-96xr-gvvx — CR/LF trong quoted local-part ⇒ chèn lệnh SMTP | 4.15.1 | **Có** (đường gửi). Đã giảm thiểu bằng lớp chặn địa chỉ (§5.4) |
+| MailKit 4.8.0 | GHSA-9j88-vvj5-vhgr — không xóa buffer sau STARTTLS ⇒ MitM hạ cấp SASL | 4.16.0 | Chỉ khi `Smtp:UseStartTls=true` (MailHog: `false`) |
+| System.Security.Cryptography.Pkcs 8.0.0 (bắc cầu qua MimeKit) | GHSA-846f-f764-76mx, GHSA-2fmv-rv2c-59x7 — DoS khi verify/decode CMS | 8.0.2 | Không (service không verify S/MIME) |
+
+Đề xuất: nâng MailKit lên ≥ 4.16.0 (kéo MimeKit ≥ 4.16) trong một commit riêng trước khi dùng SMTP thật; cập nhật bảng package ở CLAUDE.md. **Chưa làm** — cần đồng ý.
+
+### 13.4 Kết quả test Bước 2
+
+`EnviroWatch.Notification.Worker.Tests`: **113 test pass** (cần `docker compose up -d postgres` cho 15 test Postgres;
+không chạm RabbitMQ, MailHog, `notification_db`). `EnviroWatch.IntegrationTests`: 4 pass (2 mới).
+
+| File test | Số test | Nội dung chính |
+|---|---|---|
+| `AlertRuleDisplayTests` | 3 | 11 Guid đông cứng, không trùng, 7 đơn + 4 composite |
+| `MetricDisplayTests` | 10 | đủ 13 metric, format InvariantCulture |
+| `AlertKeyTests` | 7 | cắt micro giây, UTC, **Timestamp qua serializer MassTransit giữ nguyên** (điều kiện 2) |
+| `AlertNoticeFactoryTests` | 15 | whitelist; CR/LF/HTML trong metric/severity/comparator ⇒ bỏ; advice được làm sạch |
+| `TextSanitizerAndMaskTests` | 12 | ký tự điều khiển/định dạng, surrogate, che email, Redact |
+| `RecipientSelectorTests` | 5 | vùng khác không nhận, critical-only, lọc luật, tắt |
+| `EmailRendererTests` | 6 | nội dung mail đơn + composite, không lộ id nội bộ, HTML encode |
+| `MimeSafetyTests` | 9 | **MimeKit thật**: serialize → parse lại; CR/LF trong subject / header / display name **không** tạo header mới ngay cả khi bỏ qua sanitizer (điều kiện 5); pipeline đầy đủ; chặn địa chỉ nguy hiểm (×5) |
+| `SmtpErrorClassifierTests` | 6 | chỉ 5xx người nhận/nội dung là vĩnh viễn |
+| `AlertNotificationServiceTests` | 10 | 1 mail đúng; composite; **3 lần ⇒ 1 mail**; **một người lỗi không chặn người khác**; rejected không retry; cooldown `suppressed`; hết lượt ⇒ `abandoned` |
+| `RetrySweepRunnerTests` | 4 | sweeper gửi lại khi SMTP sống lại, bản chụp, MaxAttempts/MaxAge, lease |
+| `ConsumerHarnessTests` | 5 | MassTransit test harness với đúng cấu hình endpoint production: 2 event, 3 lần ⇒ 1 mail, retry chỉ người lỗi, event rác không retry/không Fault |
+| `OptionsTests` | 4 | appsettings hợp lệ, **chỉ `@envirowatch.local`**, validator |
+| `LogLeakTests` | 1 | log Trace + `detail` không chứa địa chỉ đầy đủ |
+| `PostgresNotificationStoreTests` | 13 | bootstrapper ×3 trên DB Phase 0; `ON CONFLICT`; timestamptz micro giây; restart; seeder không đè dữ liệu Identity; rejected/MaxAttempts/lease/Mark* trên SQL thật |
+| `ClaimContentionTests` | 2 | **tranh chấp consumer ↔ sweeper** (điều kiện 1) |
+| `SmokeTests` | 1 | (Phase 0) |
+
