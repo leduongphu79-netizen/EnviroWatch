@@ -57,6 +57,7 @@ public class ApiKeyTests : IDisposable
         Assert.Equal(key[..16], body.GetProperty("prefix").GetString());
         Assert.Equal(["read"], body.GetProperty("scopes").EnumerateArray().Select(s => s.GetString()));
         Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+        Assert.Equal("no-cache", string.Join(",", response.Headers.GetValues("Pragma")));
     }
 
     [Fact]

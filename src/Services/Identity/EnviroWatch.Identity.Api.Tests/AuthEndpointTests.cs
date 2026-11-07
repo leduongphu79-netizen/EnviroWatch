@@ -206,6 +206,29 @@ public class AuthEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task Token_responses_forbid_caching()
+    {
+        var email = TestData.UniqueEmail();
+        var register = await _api.RegisterAsync(email);
+        var login = await _api.LoginAsync(email);
+        AssertNoStore(login);
+
+        var refreshToken = (await ApiClient.JsonAsync(login)).GetProperty("refreshToken").GetString()!;
+        var refresh = await _api.PostJsonAsync("/api/v1/auth/refresh", new { refreshToken });
+        Assert.Equal(HttpStatusCode.OK, refresh.StatusCode);
+        AssertNoStore(refresh);
+
+        // Đăng ký không trả token (chỉ hồ sơ) nên không cần; ghi lại để ai thêm token vào đăng ký thì nhớ thêm header.
+        Assert.False((await ApiClient.JsonAsync(register)).TryGetProperty("accessToken", out _));
+    }
+
+    private static void AssertNoStore(HttpResponseMessage response)
+    {
+        Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+        Assert.Equal("no-cache", string.Join(",", response.Headers.GetValues("Pragma")));
+    }
+
+    [Fact]
     public async Task Password_hashing_endpoints_carry_the_concurrency_limiter()
     {
         // Không thể dựng 21 yêu cầu đồng thời một cách tất định trên TestServer; kiểm metadata thay vì đo.

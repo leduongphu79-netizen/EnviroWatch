@@ -26,7 +26,7 @@ public static class ApiKeyEndpoints
             }
 
             // Phản hồi chứa bí mật: không cho proxy / trình duyệt lưu đệm.
-            ctx.Response.Headers.CacheControl = "no-store";
+            NoStore.Apply(ctx.Response);
             return Results.Json(CreatedApiKeyDto.Create(result.Value!), statusCode: StatusCodes.Status201Created);
         });
 

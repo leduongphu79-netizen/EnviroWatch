@@ -34,7 +34,7 @@ public static class AuthEndpoints
             }
 
             var result = await accounts.LoginAsync(body.Email, body.Password, ctx.RequestAborted);
-            return result.Ok ? Results.Ok(TokenResponse.Create(result.Value!, tokens.AccessTokenLifetime)) : ProblemResults.For(result, ctx);
+            return TokenResult(result, tokens, ctx);
         }).RequireRateLimiting(IdentityPolicies.PasswordHashing);
 
         auth.MapPost("/refresh", async (HttpContext ctx, AccountService accounts, ITokenIssuer tokens) =>
@@ -46,7 +46,7 @@ public static class AuthEndpoints
             }
 
             var result = await accounts.RefreshAsync(body.RefreshToken, ctx.RequestAborted);
-            return result.Ok ? Results.Ok(TokenResponse.Create(result.Value!, tokens.AccessTokenLifetime)) : ProblemResults.For(result, ctx);
+            return TokenResult(result, tokens, ctx);
         });
 
         // Luôn 204, kể cả thân sai hay token rác: không cho biết token có hợp lệ hay không.
@@ -58,5 +58,17 @@ public static class AuthEndpoints
         });
 
         return v1;
+    }
+
+    /// <summary>Phản hồi có token: không cho lưu đệm (<see cref="NoStore"/>).</summary>
+    private static IResult TokenResult(Result<SessionResult> result, ITokenIssuer tokens, HttpContext ctx)
+    {
+        if (!result.Ok)
+        {
+            return ProblemResults.For(result, ctx);
+        }
+
+        NoStore.Apply(ctx.Response);
+        return Results.Ok(TokenResponse.Create(result.Value!, tokens.AccessTokenLifetime));
     }
 }
