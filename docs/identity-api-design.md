@@ -1,6 +1,6 @@
 # Identity API Service — Thiết kế (Phase 1)
 
-> **Trạng thái: BẢN NHÁP chờ chủ dự án duyệt (Bước 1).** Chưa có dòng code nào được viết theo tài liệu này.
+> **Trạng thái: thiết kế đã được chủ dự án duyệt (2026-11-07), quyết định ở §18.** Chỗ nào §18 khác thân tài liệu thì §18 thắng.
 > Khuôn mẫu: `docs/environmental-api-design.md` (Npgsql trực tiếp, bootstrapper, `/api/v1`, ProblemDetails, 4 tầng),
 > `docs/notification-service-design.md` (lược đồ `subscriptions`, seed, che email, `LogLeakTests`).
 > Contracts (`EnviroWatch.Contracts`) **không thay đổi**. Mọi chỗ cần event mới đều là câu hỏi mở (§9, §17).
@@ -241,8 +241,9 @@ Truy cập dữ liệu: **Npgsql trực tiếp** qua `NpgsqlDataSource`. Mọi c
 | Work factor | **12**, cấu hình `Identity:Password:WorkFactor`, validator chỉ nhận 10..14 | ~250 ms / lần trên máy dev phổ thông (**chưa đo**: Bước 2 đo và báo con số thật). Mặc định của thư viện là 11 | 11 (nhanh gấp đôi, yếu gấp đôi) |
 | Nâng work factor | Đăng nhập thành công mà hash cũ có cost thấp hơn cấu hình → băm lại và lưu | Tăng cost về sau không cần bắt mọi người đổi mật khẩu | Không nâng |
 | Chuẩn hóa | Unicode **NFC** trước khi kiểm độ dài và băm | Cùng một mật khẩu tiếng Việt gõ trên hai bộ gõ (dựng sẵn / tổ hợp) cho ra hai chuỗi byte khác nhau | Không chuẩn hóa (người dùng có thể không đăng nhập được trên máy khác) |
-| Độ dài tối thiểu | **12 ký tự** (đếm theo `Rune`) | NIST SP 800-63B khuyến nghị độ dài thay vì luật thành phần. Con số bản rev.4 cho mật khẩu một yếu tố **cao hơn 8; tôi chưa kiểm chứng lại con số chính xác** | 8 (thân thiện hơn, yếu hơn) / 15 |
-| Độ dài tối đa | **72 byte UTF-8**, quá thì **từ chối** 400 `invalid-password` với thông báo nói rõ "ký tự có dấu tính 2–4 byte" | BCrypt chỉ dùng 72 byte đầu. Cắt âm thầm nghĩa là hai mật khẩu khác nhau sau byte 72 được coi là một | Băm trước bằng SHA-384 rồi BCrypt (`EnhancedHashPassword` của thư viện): cho phép mật khẩu dài, nhưng thêm một lớp phải hiểu đúng (chuỗi băm trước phải được mã hóa để không có byte 0) và lệch khỏi BCrypt chuẩn |
+| Độ dài tối thiểu | **15 ký tự** (đếm theo `Rune`) — *đã chốt, §18* | NIST SP 800-63B-4: mật khẩu là yếu tố xác thực duy nhất thì tối thiểu 15 (chủ dự án đã tra) | 12 / 8 |
+| Độ dài tối đa | **128 ký tự** (đếm theo `Rune`), **không** giới hạn theo byte — *đã chốt, §18* | NIST: phải cho phép ít nhất 64 ký tự. Người dùng Việt gõ có dấu (2–3 byte mỗi ký tự) nên giới hạn 72 byte là quá chặt | Từ chối khi > 72 byte (bản nháp, bị bác) |
+| Vượt giới hạn 72 byte của BCrypt | **Tiền băm SHA-384**: `BCrypt.EnhancedHashPassword` / `EnhancedVerify` (có sẵn trong 4.0.3, không package mới). Tài liệu XML của thư viện ghi digest được **base64** trước khi đưa vào BCrypt (64 ký tự, không có byte 0); test kiểm chứng hành vi thật (§18) | BCrypt thuần chỉ dùng 72 byte đầu: hai mật khẩu giống 72 byte đầu bị coi là một | |
 | Ký tự cấm | Ký tự điều khiển (kể cả `\0`) | `\0` cắt chuỗi trong một số bản cài BCrypt; ký tự điều khiển không gõ được trên mọi thiết bị | |
 | Luật thành phần | **Không** (không bắt chữ hoa / số / ký hiệu) | NIST khuyến nghị bỏ; luật thành phần sinh ra `Password1!` | |
 | Danh sách cấm | Danh sách nhỏ nhúng trong code (≤ 200 mật khẩu phổ biến dài ≥ 12) + không được trùng email / phần trước `@` | Chặn những cái rõ ràng nhất. **Không** đầy đủ | Have I Been Pwned (k-anonymity, gọi API ngoài) ở Phase 2 |
@@ -701,6 +702,10 @@ Không dùng `${JWT_SIGNING_KEY:?}`: thiếu biến sẽ làm **cả** `docker c
 - Danh mục luật là bản sao thứ ba (§8.2), được giữ đúng bằng test đối chiếu chéo.
 - Identity chưa publish event; subscription đặt ở Identity **chưa** làm Notification gửi mail (§9). Notification vẫn dùng 3 người seed.
 - HTTP thuần ở dev (token đi không mã hóa giữa trình duyệt và Gateway). Production phải có TLS ở Gateway.
+- **HS256 dùng khóa chung:** mọi nơi kiểm token (Identity, rồi Gateway và Environmental khi bật) đều giữ khóa có thể **phát hành** token. Lộ
+  khóa ở bất kỳ nơi nào là lộ quyền ký. Hướng nâng cấp: RS256 (Identity giữ khóa riêng, nơi khác chỉ giữ khóa công khai), §6.1.
+- Hash trong `users.password_hash` là BCrypt **trên digest SHA-384** (bản Enhanced). Chuỗi hash trông giống hệt BCrypt thuần (`$2a$12$...`)
+  nhưng **chỉ** `EnhancedVerify` kiểm được. Mọi công cụ khác đọc bảng này phải biết điều đó.
 - Refresh song song từ hai tab đăng xuất người dùng (§6.4).
 
 ## 17. Câu hỏi mở (đánh số, mỗi câu có đề xuất mặc định)
@@ -737,3 +742,22 @@ Không dùng `${JWT_SIGNING_KEY:?}`: thiếu biến sẽ làm **cả** `docker c
 19. **Test Postgres cô lập ngay ở Bước 2** (`identity_test_<guid>`)? **Mặc định: có**, như Environmental / Notification.
 20. **`.env.example`**: đổi giá trị mẫu `JWT_SIGNING_KEY` thành `REPLACE_WITH_BASE64_OF_48_RANDOM_BYTES` + chú thích lệnh sinh khóa (Bước 2). **Mặc định: có.**
     Nếu `.env` thật đang giữ giá trị mẫu cũ, Identity sẽ từ chối khởi động cho tới khi anh/chị tự đặt khóa thật.
+
+## 18. Quyết định đã chốt (chủ dự án duyệt 2026-11-07, sau commit 39eaa9b)
+
+| Câu | Quyết định |
+|---|---|
+| 1 | **Cài Tầng 2, theo thứ tự:** làm hết Tầng 1 → test xanh → thử đột biến → commit; **sau đó** Tầng 2 trong các commit riêng. Báo cáo một lần cuối Bước 2. |
+| 2 | **(i)** Gateway hỏi endpoint introspect của Identity + cache. **Cài ở Phase 3.** Phase 1 chỉ cấp phát / thu hồi key. |
+| 3, 4, 5, 7, 8, 9, 10, 11, 12, 13 | Theo mặc định §17. |
+| 6 | **Đổi:** theo NIST SP 800-63B-4. Tối thiểu **15** ký tự, tối đa **128** ký tự (đếm theo `Rune`). **Không** từ chối theo 72 byte. Băm bằng `EnhancedHashPassword` / `EnhancedVerify` (tiền băm SHA-384). Test bắt buộc: hai mật khẩu giống 80 ký tự đầu, khác phần sau → xác thực khác nhau; mật khẩu tiếng Việt có dấu 60 ký tự đăng ký và đăng nhập được; NFC. Bản 4.0.3 không như kỳ vọng → DỪNG và báo. |
+| 14 | **Đổi:** gỡ `Microsoft.EntityFrameworkCore.Design` khỏi Identity.Api (commit `chore(deps)` riêng). Ngoại lệ **duy nhất** cho quy tắc không sửa service khác: Environmental.Api có cùng package và không dùng → gỡ trong commit `chore(deps)` riêng, chạy lại test Environmental. Cập nhật TODO Pkcs trong CLAUDE.md. |
+| 15–20 | Theo mặc định §17. |
+
+Bổ sung:
+
+- §16: giới hạn đã biết về khóa chung HS256 (đã thêm).
+- `--grant-admin` / `--revoke-admin` **không** đòi `Jwt:SigningKey`, chỉ cần kết nối DB. Có test.
+- Đo thời gian BCrypt thật (work factor 12, bản Enhanced) và báo. Quá 500 ms thì đề xuất work factor khác và chờ quyết.
+- Báo cách kiểm hạn token (TimeProvider của host hay `LifetimeValidator` riêng).
+- Khóa JWT do chủ dự án tự đặt vào `.env` trước Bước 3a; chỉ kiểm set / not-set.
