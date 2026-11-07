@@ -206,6 +206,30 @@ public class AuthEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task Reusing_a_rotated_refresh_token_kills_access_tokens_immediately()
+    {
+        var (_, _, firstAccess, refresh) = await Accounts.UserAsync(_api);
+        var rotated = await ApiClient.JsonAsync(await _api.PostJsonAsync("/api/v1/auth/refresh", new { refreshToken = refresh }));
+        var currentAccess = rotated.GetProperty("accessToken").GetString()!;
+        Assert.Equal(HttpStatusCode.OK, (await _api.GetAsync("/api/v1/me", currentAccess)).StatusCode);
+
+        // Trình lại refresh token CŨ (kịch bản bị đánh cắp) → cả access token đang giữ lẫn token cấp lúc đăng nhập bị 401 ngay,
+        // KHÔNG chờ hết hạn (đồng hồ không tiến).
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _api.PostJsonAsync("/api/v1/auth/refresh", new { refreshToken = refresh })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _api.GetAsync("/api/v1/me", currentAccess)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _api.GetAsync("/api/v1/me", firstAccess)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Logout_keeps_the_access_token_alive_until_expiry_by_design()
+    {
+        // Đánh đổi có chủ đích (design §6.4): logout chỉ thu hồi refresh token; access token sống tối đa một vòng đời.
+        var (_, _, access, refresh) = await Accounts.UserAsync(_api);
+        Assert.Equal(HttpStatusCode.NoContent, (await _api.PostJsonAsync("/api/v1/auth/logout", new { refreshToken = refresh })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _api.GetAsync("/api/v1/me", access)).StatusCode);
+    }
+
+    [Fact]
     public async Task Token_responses_forbid_caching()
     {
         var email = TestData.UniqueEmail();

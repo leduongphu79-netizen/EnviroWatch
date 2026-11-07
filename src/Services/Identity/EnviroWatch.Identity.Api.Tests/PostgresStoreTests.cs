@@ -92,6 +92,16 @@ public class PostgresStoreTests
     }
 
     [Fact]
+    public async Task Bump_token_version_increments_by_one_and_reports_missing_users()
+    {
+        var user = await CreateAsync();
+        Assert.True(await _users.BumpTokenVersionAsync(user.Id, TestData.Now, default));
+        Assert.True(await _users.BumpTokenVersionAsync(user.Id, TestData.Now, default));
+        Assert.Equal(2, (await _users.FindByIdAsync(user.Id, default))!.TokenVersion);
+        Assert.False(await _users.BumpTokenVersionAsync(Guid.NewGuid(), TestData.Now, default));
+    }
+
+    [Fact]
     public async Task Concurrent_rotation_of_one_refresh_token_succeeds_exactly_once()
     {
         var user = await CreateAsync();

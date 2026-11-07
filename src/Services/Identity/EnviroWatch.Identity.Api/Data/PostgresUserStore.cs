@@ -101,6 +101,14 @@ public sealed class PostgresUserStore : IUserStore
         return changed ?? await FindByIdAsync(id, ct);
     }
 
+    public async Task<bool> BumpTokenVersionAsync(Guid id, DateTimeOffset now, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("UPDATE users SET token_version = token_version + 1, updated_at = @now WHERE id = @id");
+        cmd.Parameters.Add(Sql.Uuid("id", id));
+        cmd.Parameters.Add(Sql.Time("now", now));
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
     public async Task<UserPage> ListAsync(UserQuery query, CancellationToken ct)
     {
         const string Filter = "(@role IS NULL OR role = @role) AND (@status IS NULL OR status = @status)";

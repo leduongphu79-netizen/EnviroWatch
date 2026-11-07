@@ -120,6 +120,7 @@ public class LeakTests
         public Task<bool> UpdatePasswordHashAsync(Guid id, string passwordHash, bool bumpTokenVersion, DateTimeOffset now, CancellationToken ct) => throw Boom();
         public Task<UserAccount?> SetStatusAsync(Guid id, string status, Guid? changedBy, string? reason, DateTimeOffset now, CancellationToken ct) => throw Boom();
         public Task<UserAccount?> SetRoleAsync(Guid id, string role, DateTimeOffset now, CancellationToken ct) => throw Boom();
+        public Task<bool> BumpTokenVersionAsync(Guid id, DateTimeOffset now, CancellationToken ct) => throw Boom();
         public Task<UserPage> ListAsync(UserQuery query, CancellationToken ct) => throw Boom();
     }
 }

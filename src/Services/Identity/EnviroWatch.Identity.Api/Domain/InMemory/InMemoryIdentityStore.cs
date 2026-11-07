@@ -76,6 +76,9 @@ public sealed class InMemoryIdentityStore : IUserStore, IRefreshTokenStore, ILog
     public Task<UserAccount?> SetRoleAsync(Guid id, string role, DateTimeOffset now, CancellationToken ct) =>
         Task.FromResult(Update(id, u => u.Role == role ? u : u with { Role = role, TokenVersion = u.TokenVersion + 1, UpdatedAt = now }));
 
+    public Task<bool> BumpTokenVersionAsync(Guid id, DateTimeOffset now, CancellationToken ct) =>
+        Task.FromResult(Update(id, u => u with { TokenVersion = u.TokenVersion + 1, UpdatedAt = now }) is not null);
+
     public Task<UserPage> ListAsync(UserQuery query, CancellationToken ct)
     {
         lock (_gate)

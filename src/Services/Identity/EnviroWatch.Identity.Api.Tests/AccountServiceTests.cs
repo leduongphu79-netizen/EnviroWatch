@@ -144,6 +144,9 @@ public class AccountServiceTests
 
         var stored = await _store.FindAsync(RefreshTokenFormat.Hash(secondToken), default);
         Assert.Equal(RevokeReasons.ReuseDetected, stored!.RevokedReason);
+
+        // Và token_version tăng: mọi access token đang giữ (của chủ lẫn kẻ cắp) chết ngay.
+        Assert.Equal(1, (await _store.FindByIdAsync(second.Value.User.Id, default))!.TokenVersion);
     }
 
     [Fact]

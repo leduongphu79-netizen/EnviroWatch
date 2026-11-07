@@ -262,8 +262,10 @@ public sealed class AccountService
     }
 
     /// <summary>
-    /// Token đã bị XOAY mà vẫn được trình lại = có hai bên cùng giữ nó, tức là có thể đã bị đánh cắp: thu hồi cả họ (design §6.4).
-    /// Token hết hạn / đã logout thì chỉ bị từ chối.
+    /// Token đã bị XOAY mà vẫn được trình lại = có hai bên cùng giữ nó, tức là có thể đã bị đánh cắp: thu hồi cả họ VÀ tăng
+    /// <c>token_version</c> (design §6.4, chủ dự án duyệt sau Bước 3b) — kẻ cắp có thể đang giữ access token cấp từ họ đó, nên mọi access
+    /// token của user bị Identity từ chối ngay, không chờ hết hạn. Đánh đổi: user bị đăng xuất khỏi mọi thiết bị. Token hết hạn / đã logout
+    /// thì chỉ bị từ chối (logout KHÔNG tăng token_version — đánh đổi có chủ đích, access token sống tối đa một vòng đời).
     /// </summary>
     private async Task RevokeOnReuseAsync(RefreshTokenRecord record, DateTimeOffset now, CancellationToken ct)
     {
@@ -273,8 +275,9 @@ public sealed class AccountService
         }
 
         var revoked = await _refreshTokens.RevokeFamilyAsync(record.FamilyId, RevokeReasons.ReuseDetected, now, ct);
+        await _users.BumpTokenVersionAsync(record.UserId, now, ct);
         _log.LogWarning(
-            "Refresh token reuse detected for user {UserId}: family {FamilyId} revoked ({Count} active token(s))",
+            "Refresh token reuse detected for user {UserId}: family {FamilyId} revoked ({Count} active token(s)), access tokens invalidated",
             record.UserId, record.FamilyId, revoked);
     }
 

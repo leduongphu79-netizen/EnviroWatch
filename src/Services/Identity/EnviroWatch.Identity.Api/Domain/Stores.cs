@@ -27,6 +27,9 @@ public interface IUserStore
     /// <summary>Đổi vai trò, tăng <c>token_version</c> nếu thực sự đổi. <c>null</c> = không có user.</summary>
     Task<UserAccount?> SetRoleAsync(Guid id, string role, DateTimeOffset now, CancellationToken ct);
 
+    /// <summary>Tăng <c>token_version</c>: mọi access token đang lưu hành của user bị Identity từ chối ngay. <c>false</c> = không có user.</summary>
+    Task<bool> BumpTokenVersionAsync(Guid id, DateTimeOffset now, CancellationToken ct);
+
     Task<UserPage> ListAsync(UserQuery query, CancellationToken ct);
 }
 

@@ -345,7 +345,11 @@ Identity nên chỉ tin token: cửa sổ tối đa 15 phút (giới hạn đã 
 - **Xoay vòng:** mỗi lần `POST /auth/refresh` thu hồi token cũ (`revoked_reason='rotated'`) và cấp token mới cùng `family_id`, trong một
   câu `UPDATE ... SET revoked_at = @now WHERE token_hash = @h AND revoked_at IS NULL AND expires_at > @now RETURNING ...` (nguyên tử: hai
   yêu cầu dùng cùng token thì chỉ một thắng).
-- **Phát hiện dùng lại:** token đã `rotated` bị trình lại → thu hồi **cả họ** (`reuse-detected`) → 401. Đó là dấu hiệu token bị đánh cắp.
+- **Phát hiện dùng lại:** token đã `rotated` bị trình lại → thu hồi **cả họ** (`reuse-detected`) **và tăng `token_version`** của user → 401.
+  Đó là dấu hiệu token bị đánh cắp; kẻ cắp có thể đang giữ access token cấp từ họ đó, nên mọi access token của user bị Identity từ chối
+  ngay, không chờ hết hạn (bổ sung sau Bước 3b, chủ dự án duyệt). Đánh đổi: user bị đăng xuất khỏi mọi thiết bị.
+- **Logout KHÔNG tăng `token_version`** — đánh đổi có chủ đích: chỉ thu hồi họ refresh token, access token đang giữ sống tối đa một vòng
+  đời (15 phút). Lý do: logout trên một thiết bị không được đăng xuất các thiết bị khác.
   Hệ quả: hai tab Vue cùng refresh một lúc sẽ làm người dùng bị đăng xuất. Vue phải gộp refresh thành một yêu cầu (single-flight).
   Thay thế: cửa sổ ân hạn 10 giây cho token vừa xoay. Không đề xuất vì làm yếu phát hiện đánh cắp.
 - User bị vô hiệu hóa / đổi mật khẩu / đổi vai trò → thu hồi mọi họ của người đó. Refresh còn kiểm `status` và trả 401.
@@ -806,6 +810,23 @@ Ba đột biến phụ thuộc chạy đua (bỏ `FOR UPDATE` ở subscription /
 - Phản hồi tạo API key có `Cache-Control: no-store`. **Chưa** thêm cho phản hồi login / refresh (RFC 6749 §5.1 khuyến nghị) — đề xuất làm
   trong một commit nhỏ, chờ duyệt.
 - Giới hạn đồng thời (`ConcurrencyLimiter`) chỉ kiểm qua metadata endpoint, không có test tải.
-- Thời gian phản hồi bằng nhau chỉ chứng minh bằng đếm số phép băm; đo thô bằng curl để Bước 3b.
+- Thời gian phản hồi bằng nhau chỉ chứng minh bằng đếm số phép băm (Bước 2) + đo thực nghiệm ở Bước 3b (§20).
 - Khóa `key_id` (60 bit) trùng nhau giữa hai key: chưa xử lý thử lại (xác suất không đáng kể; Postgres sẽ trả 500 do UNIQUE).
 - Ổ C: 7,8 GB đầu Bước 2 → **6,9 GB** sau Bước 2 (bin/obj + cache NuGet). Chưa build Docker; Bước 3a phải đo trước khi build.
+
+## 20. Kết quả Bước 3 (container thật, 2026-11-08)
+
+- **3a:** khóa xấu (rỗng / placeholder cũ / 16 byte) → container thoát, log nêu lý do, giá trị khóa 0 lần; bootstrapper trên `identity_db`
+  có sẵn `SchemaMarkers` tạo đủ 5 bảng, restart 2 lần không lỗi; smoke 43/43 (trực tiếp 5001 và qua Gateway `/api/identity/...`); rò rỉ
+  trong log 0; `--grant-admin` chạy với khóa rỗng. Phát hiện: lỗi khởi động thoát bằng tín hiệu (mã 139) và in hai stack trace → sửa ở
+  `6023a7e` (một dòng `FTL`, mã 1; đã kiểm lại trong container).
+- **3b:** hạn token thật (`Jwt:AccessTokenLifetime=00:01:00`): 200 lần cuối +89,1 s, 401 lúc +90,2 s; thu hồi bằng `token_version` ngay
+  sau `--grant-admin`; IDOR 404 với thân giống ca không tồn tại (trực tiếp + Gateway); Tầng 2 (secret 0 lần trong DB, chỉ SHA-256); sống
+  qua restart (refresh, throttle, token đã thu hồi); throttle 429 + `Retry-After: 60`; 40 đăng nhập song song → 20×200 + 20×429 (không
+  503; 20 song song vừa đủ 4 chạy + 16 chờ nên không bị từ chối); rò rỉ log 0.
+- **Thời gian phản hồi (thực nghiệm, KHÔNG phải chứng minh):** 40 mẫu mỗi nhóm, tuần tự, đo ở client qua localhost trên một máy, chỉ cổng
+  5001 (chưa đo qua Gateway): email lạ trung vị 257 ms / p95 287 ms; sai mật khẩu trung vị 254 ms / p95 275 ms.
+- **Giới hạn của phép đếm rò rỉ 3b:** log của container tạm dùng cho ca hạn token 1 phút đã bị xóa theo `--rm` nên không được đếm.
+- **Sau 3b:** dùng lại refresh token tăng `token_version` (§6.4); logout giữ nguyên (access token sống tối đa 15 phút, đánh đổi có chủ đích).
+- **Introspect API key:** không thêm endpoint hay CLI tạm; `VerifyAsync` chỉ kiểm bằng test đơn vị và test Postgres, chưa kiểm trong
+  container — làm ở Phase 3 cùng Gateway (quyết định sau Bước 3b).
