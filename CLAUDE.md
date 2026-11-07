@@ -91,7 +91,7 @@ hiện các con số dưới đây đang đồng nhất, giữ nguyên như vậ
 | `MassTransit` | **8.3.4** | Identity.Api, Environmental.Api, Ingestion.Worker, Alert.Worker, Notification.Worker |
 | `MassTransit.RabbitMQ` | **8.3.4** | 5 project như trên |
 | `Microsoft.EntityFrameworkCore` | **10.0.0** | Identity.Api, Environmental.Api, Alert.Worker, Notification.Worker |
-| `Microsoft.EntityFrameworkCore.Design` | **10.0.0** | Identity.Api, Environmental.Api (Alert.Worker **chưa có** — xem TODO migrations) |
+| `Microsoft.EntityFrameworkCore.Design` | — | **Không project nào dùng** (gỡ khỏi Identity.Api và Environmental.Api ngày 2026-11-07 vì kéo `System.Security.Cryptography.Pkcs` 9.0.0 có lỗ hổng). Thêm lại khi chuyển sang EF migrations — xem TODO migrations |
 | `Npgsql.EntityFrameworkCore.PostgreSQL` | **10.0.0** | Identity.Api, Environmental.Api, Alert.Worker, Notification.Worker |
 | `Serilog.AspNetCore` | **9.0.0** | Common |
 | `Serilog.Extensions.Hosting` | **9.0.0** | Ingestion.Worker, Alert.Worker, Notification.Worker |
@@ -402,8 +402,10 @@ Thiết kế + quyết định đã chốt: `docs/notification-service-design.md
   aqi=162 + humidity=92 → Alert raise 2 → Alice 2 mail, Bao/Chi 0; publish lại ×3 → không gì mới; hạ về bình thường →
   2 `resolved`, 0 mail, 0 event trên bus.
 - **Lưu ý MailHog:** lưu mail trong bộ nhớ — dừng container là mất mail.
-- **TODO (chore(deps) sau):** `System.Security.Cryptography.Pkcs` 9.0.0 (Environmental.Api, Identity.Api, qua
-  `Microsoft.EntityFrameworkCore.Design`) và `SSH.NET` 2023.0.0 (IntegrationTests, qua Testcontainers 4.0.0) còn cảnh báo.
+- ~~TODO: `System.Security.Cryptography.Pkcs` 9.0.0 (Environmental.Api, Identity.Api)~~ **đã xử lý 2026-11-07**: gỡ
+  `Microsoft.EntityFrameworkCore.Design` (không dùng) khỏi cả hai, `dotnet list package --vulnerable` sạch. `PrivateAssets="all"`
+  **không** đủ: nó chỉ chặn package chảy sang project tham chiếu, cảnh báo vẫn nằm trong chính project.
+- **TODO (chore(deps) sau):** `SSH.NET` 2023.0.0 (IntegrationTests, qua Testcontainers 4.0.0) còn cảnh báo.
 
 ## Environmental API (Phase 1 — đã xong)
 
