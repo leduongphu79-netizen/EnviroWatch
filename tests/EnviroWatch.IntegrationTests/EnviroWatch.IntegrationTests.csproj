@@ -22,6 +22,9 @@
     <!-- Chỉ để đối chiếu chéo bảng luật đông cứng (AlertRuleTableCrossCheckTests). -->
     <ProjectReference Include="..\..\src\Services\Alert\EnviroWatch.Alert.Worker\EnviroWatch.Alert.Worker.csproj" />
     <ProjectReference Include="..\..\src\Services\Notification\EnviroWatch.Notification.Worker\EnviroWatch.Notification.Worker.csproj" />
+    <!-- Chỉ để đối chiếu chéo bảng metric (đơn vị, số lẻ, thứ tự) của Environmental với Alert/Ingestion. -->
+    <ProjectReference Include="..\..\src\Services\Ingestion\EnviroWatch.Ingestion.Worker\EnviroWatch.Ingestion.Worker.csproj" />
+    <ProjectReference Include="..\..\src\Services\Environmental\EnviroWatch.Environmental.Api\EnviroWatch.Environmental.Api.csproj" />
   </ItemGroup>
 
 </Project>
