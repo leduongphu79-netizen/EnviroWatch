@@ -22,7 +22,7 @@ public sealed class SchemaBootstrapService : IHostedService
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
         await IdentityDbBootstrapper.EnsureSchemaAsync(db, cancellationToken);
-        _log.LogInformation("identity_db schema ready (users, subscriptions, refresh_tokens, login_throttle)");
+        _log.LogInformation("identity_db schema ready (users, subscriptions, refresh_tokens, login_throttle, api_keys)");
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

@@ -108,6 +108,21 @@ builder.Services.AddMassTransit(x =>
 builder.Services.AddEnviroWatchHealthChecks();
 
 var app = builder.Build();
+
+// Kiểm cấu hình TRƯỚC khi host start: lỗi (khóa ký rỗng / placeholder / ngắn...) thành đúng MỘT dòng log nêu tên khóa + lý do (không
+// bao giờ giá trị) rồi thoát mã 1. Để host tự ném thì runtime in hai lần stack trace và tiến trình chết bằng tín hiệu (mã 139 trong
+// container, đã thấy ở Bước 3a). ValidateOnStart vẫn giữ: WebApplicationFactory dừng entry point ngay sau Build nên test dựa vào nó.
+try
+{
+    app.Services.GetRequiredService<IStartupValidator>().Validate();
+}
+catch (OptionsValidationException ex)
+{
+    app.Logger.LogCritical("Startup refused, invalid configuration: {Reason}", string.Join(" | ", ex.Failures));
+    Environment.ExitCode = 1;
+    return;
+}
+
 app.UseEnviroWatchExceptionHandler();
 app.MapEnviroWatchHealth();
 

@@ -56,6 +56,7 @@ public class ConfigurationTests
     [InlineData("")]
     [InlineData("change-me-please-use-a-32-plus-char-key")]
     [InlineData("ReplaceMeWithARealKeyReplaceMeWithARealKeyReplaceMeWithA")]
+    [InlineData("AAECAwQFBgcICQoLDA0ODw==")] // quá ngắn: base64 của byte 0..15 (16 byte), giá trị thử, không phải bí mật
     public async Task Real_process_exits_when_the_signing_key_is_bad(string key)
     {
         var (exitCode, output) = await IdentityProcess.RunAsync([], new Dictionary<string, string?>
@@ -65,12 +66,26 @@ public class ConfigurationTests
             ["ConnectionStrings__Default"] = "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=1",
         });
 
-        Assert.NotEqual(0, exitCode);
-        Assert.Contains("Jwt:SigningKey", output);
+        // Mã 1 (không phải tín hiệu 134/139), đúng MỘT dòng nêu lý do, không stack trace của host.
+        Assert.Equal(1, exitCode);
+        Assert.Single(output.Split('\n'), line => line.Contains("Jwt:SigningKey", StringComparison.Ordinal));
+        Assert.DoesNotContain("Unhandled exception", output);
+        Assert.DoesNotContain("   at ", output);
         if (!string.IsNullOrWhiteSpace(key))
         {
-            Assert.DoesNotContain(key, output);
+            Assert.Equal(0, CountOccurrences(output, key));
         }
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        for (var i = text.IndexOf(value, StringComparison.Ordinal); i >= 0; i = text.IndexOf(value, i + 1, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 
     [Fact]
