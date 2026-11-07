@@ -1,6 +1,6 @@
 # Environmental API Service — Thiết kế (Phase 1)
 
-> **Trạng thái: BẢN NHÁP, chờ chủ dự án duyệt (Bước 1).** Chưa có dòng code nào của Phase 1.
+> **Trạng thái: thiết kế đã được chủ dự án duyệt (2026-11-07), quyết định ở §13.** Bước 2 đang code.
 > Nguồn tham chiếu: `prototype/src/metrics.js` (dải phân loại), `prototype/src/store.js` (time-series),
 > `prototype/src/server.js` (hình dạng REST), `prototype/src/fires.js` + `adapters/simulated.js`
 > (`windDirectionFor`), `docs/alert-service-design.md` (bootstrapper, `region_readings`),
@@ -644,3 +644,28 @@ mình tạo.
 17. **Test Postgres cô lập ngay ở Bước 2** (§10.3), cần `postgres` đang chạy. **Mặc định: có**, như Notification.
 18. **`RegionId` lạ trong message** (§2.3). **Mặc định: bỏ, log Warning.**
 19. **`current` luôn 13 phần tử** (§4.4). **Mặc định: có**, metric thiếu thì `value: null`.
+
+## 13. Quyết định đã chốt (chủ dự án duyệt 2026-11-07, sau commit e2107f4)
+
+| Câu | Quyết định |
+|---|---|
+| 1 | **(iii).** `/map` trả `"activeAlerts": null` ở Phase 1 (**không** trả `0`). Phase 2 làm (i) **sau khi cả nhóm quyết** thêm `AlertResolved` vào Contracts. Không đụng Alert. |
+| 2 | **(i).** Hướng gió trong `/map` + `GET /api/v1/fires` mô phỏng tất định, **luôn** kèm `"simulated": true`. `hash`/`mulberry32` tự viết trong Environmental, **không** tham chiếu project của service khác. Test parity bằng giá trị tính sẵn từ prototype bằng `node`; lệnh đã dùng ghi trong chú thích test. |
+| 3–9 | Theo mặc định §12: current = truy vấn `readings` (`LATERAL ... LIMIT 1`); không ghi theo lô; trùng khóa khác giá trị giữ bản đầu + log Warning; cột `recorded_at`; Npgsql trực tiếp; `history` (`metric` bắt buộc, `hours` 1..720 mặc định 24, ≤ 200 điểm, thang 15m/30m/1h/3h/6h, bỏ bucket rỗng); cờ `stale` với `StaleAfter = 00:30:00`. |
+| 10 | **Sửa Gateway:** route `environmental` dùng `PathPattern: "/api/v1/{**catch-all}"` → URL công khai `/api/environmental/<...>`. Commit **riêng**, cuối Bước 2, chỉ sửa route đó, không đụng route `identity`. Gateway chưa có test; kiểm bằng curl qua cổng 5000 ở Bước 3b. |
+| 11 | Theo mặc định: `Domain/MetricDefinitions.cs` trong Environmental + test đối chiếu chéo đơn vị. |
+| 12 | Được cài **đúng** `Microsoft.AspNetCore.Mvc.Testing` 10.0.0, **chỉ** vào `EnviroWatch.Environmental.Api.Tests`. Báo dung lượng thực tế + cảnh báo lỗ hổng khi cài. Package khác vẫn phải hỏi. |
+| 13–19 | Theo mặc định §12: màu `--l0..--l5` của prototype; giữ dải EEA của prototype; retention chỉ thiết kế (7 ngày / 90 ngày / không xóa); dung sai timestamp tương lai 5 phút; test Postgres cô lập ngay Bước 2; `RegionId` lạ thì bỏ + log; `current` luôn 13 phần tử. |
+
+Yêu cầu bổ sung cho Bước 2:
+
+- `/metrics`: `rainfall` có ghi chú *"xấp xỉ mm/giờ trung bình, không phải tổng lượng mưa"*.
+- Chạy `EXPLAIN (ANALYZE, BUFFERS)` cho truy vấn `current` và `/map` trên DB test có ít nhất vài chục nghìn dòng. Thấy Seq Scan hoặc quét cả lịch sử vùng thì **dừng và báo**, không tự đổi thiết kế.
+- Test thêm: timestamp đúng `now + 5 phút` (nhận) và `now + 5 phút + 1 giây` (bỏ); cùng khóa khác giá trị giữ bản đầu + log Warning; `hours` = `abc`, `0`, `721`, `1.5` đều 400; `current` luôn 13 phần tử, metric thiếu thì `value: null`; bucket in-memory khớp `date_bin` của Postgres.
+
+### 13.1 TODO trước khi nộp
+
+- [ ] **Đối chiếu bản European AQI (EEA) hiện hành** cho dải NO2 / SO2 / O3 (§5.2). Phase 1 giữ số của prototype.
+- [ ] Rà soát các dải minh họa: CO, temperature, humidity, rainfall, wind, noise (§5.2).
+- [ ] Phase 2: `AlertResolved` (cả nhóm quyết) → số alert trên `/map` theo §6.2 (i).
+- [ ] Phase 2: cài retention §8; JWT §7; migrations EF (§9.1).
