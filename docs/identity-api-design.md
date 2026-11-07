@@ -761,3 +761,51 @@ Bổ sung:
 - Đo thời gian BCrypt thật (work factor 12, bản Enhanced) và báo. Quá 500 ms thì đề xuất work factor khác và chờ quyết.
 - Báo cách kiểm hạn token (TimeProvider của host hay `LifetimeValidator` riêng).
 - Khóa JWT do chủ dự án tự đặt vào `.env` trước Bước 3a; chỉ kiểm set / not-set.
+
+## 19. Kết quả Bước 2 (2026-11-07 → 2026-11-08)
+
+**Test:** `EnviroWatch.Identity.Api.Tests` **289/289** (chạy 3 lần liên tiếp đều xanh); `EnviroWatch.IntegrationTests` **66/66** (57 ca mới
+trong `IdentityCrossCheckTests`); `EnviroWatch.Environmental.Api.Tests` 225/225 sau khi gỡ EF Design. Các test Postgres chạy trên
+`identity_test_<guid>` (có sẵn `SchemaMarkers`), DROP khi xong: sau mỗi lần chạy không còn database `identity_test_%`, `identity_db`
+vẫn chỉ có `SchemaMarkers`. Bước 2 **không** chạm RabbitMQ (harness in-memory), không build Docker.
+
+| File test | Nội dung chính |
+|---|---|
+| `PasswordHasherTests` | BCrypt.Net-Next 4.0.3 **thật**: cost 12; 80 ký tự đầu giống nhau → BCrypt thuần coi là một, bản Enhanced phân biệt; mật khẩu tiếng Việt 60 ký tự (> 72 byte); NFC; hash hỏng không ném; đo thời gian |
+| `AccountRulesTests`, `PolicyRulesTests` | email, mật khẩu (15..128 rune, không giới hạn byte), tên, che email, throttle, khóa ký, refresh token, vùng, subscription, 11 Guid luật |
+| `AccountServiceTests` | đúng **một** phép băm cho email lạ / sai mật khẩu / rác; throttle (cả email không tồn tại, 429 kể cả mật khẩu đúng); xoay vòng + dùng lại → thu hồi cả họ; hạn trượt / tuyệt đối; đổi mật khẩu |
+| `AuthEndpointTests`, `JwtValidationTests` | HTTP thật: 201/409/400, `role` trong thân bị bỏ qua, thân phản hồi giống hệt từng byte; JWT hết hạn (đồng hồ điều khiển, biên skew), sai khóa, sai iss/aud, `alg=none`, HS384, thiếu `exp`/`sub`/`tv`, sửa `role`, `tv` cũ, user bị vô hiệu hóa |
+| `SubscriptionEndpointTests`, `AdminEndpointTests`, `DeveloperRoleTests` | IDOR hai tài khoản; luồng proposal HCMC; giới hạn 10; admin; vai trò developer |
+| `ApiKeyTests`, `PostgresApiKeyStoreTests` | hiển thị đúng một lần, DB chỉ có SHA-256, thu hồi có hiệu lực ngay, IDOR, 403 cho user thường, giới hạn 5, `VerifyAsync`, key không vào log |
+| `LeakTests` | log mức Trace của cả host (ASP.NET Core + JwtBearer): không mật khẩu / hash / token / khóa / email đầy đủ; 500 trần; 400 không phản chiếu input |
+| `ConfigurationTests` | khóa xấu bị từ chối (DI `IStartupValidator` + **tiến trình thật**); `appsettings*.json` không có `SigningKey`; placeholder của `.env.example` bị từ chối |
+| `PostgresStoreTests`, `AdminCliTests` | SQL thật + đồng thời (10 đăng ký cùng email → 1; 10 lần xoay cùng token → 1; 20 lần sai → đếm đủ 20; 15 subscription → đúng 10); CLI chạy **tiến trình thật** không có khóa ký |
+
+**Thời gian BCrypt** (work factor 12, bản Enhanced, máy dev 12 lõi, 7 lần): băm trung vị **231 ms** (230–242), kiểm trung vị **234 ms**
+(230–249). Dưới ngưỡng 500 ms → giữ 12.
+
+**Kiểm hạn token:** `LifetimeValidator` riêng dùng `TimeProvider` của host. Đã kiểm: DLL `Microsoft.IdentityModel.Tokens` /
+`JsonWebTokens` 8.0.1 không tham chiếu `TimeProvider` (lấy giờ hệ thống). Delegate tự đòi có `exp`; skew 30 s (+15:29 còn, +15:30 hết).
+
+**Thử đột biến** (script `.tmp/mutations/run_mutations.py`: sửa → chạy test liên quan → khôi phục → kiểm SHA-256 mọi file nguồn):
+
+| Phần | Kết quả | Ghi chú |
+|---|---|---|
+| Tầng 1 | **34/35 đỏ** | Sống: M10 (bỏ so khớp chính xác placeholder đã biết) — đúng dự đoán, quy tắc từ khóa chặn cùng các giá trị đó (lớp trùng chức năng, giữ lại như tài liệu sống) |
+| Tầng 2a (vai trò) | 4/4 đỏ | |
+| Tầng 2b (API key) | 14/14 đỏ | |
+
+Ba đột biến phụ thuộc chạy đua (bỏ `FOR UPDATE` ở subscription / throttle / API key, bỏ `revoked_at IS NULL` khi xoay) đỏ 3/3 lần chạy.
+
+**Khác bản nháp / phát hiện trong Bước 2:**
+- **Lỗi thật do test bắt:** literal mảng `'{read}'` trong SQL của bootstrapper làm `ExecuteSqlRawAsync` ném `FormatException` (ngoặc nhọn bị
+  coi là chỗ giữ tham số) → service sẽ chết lúc khởi động. Đổi sang `ARRAY['read']`. Bất kỳ ai sửa bootstrapper: **không dùng ngoặc nhọn
+  trong khối SQL, kể cả trong chú thích**.
+- Test "khóa xấu → không khởi động" không dùng `WebApplicationFactory`: khi host chết lúc start, nó có lúc ném `ObjectDisposedException`
+  thay cho lỗi gốc (chạy đua, đã thấy thật). Thay bằng DI `IStartupValidator` + chạy tiến trình thật.
+- Phản hồi tạo API key có `Cache-Control: no-store`. **Chưa** thêm cho phản hồi login / refresh (RFC 6749 §5.1 khuyến nghị) — đề xuất làm
+  trong một commit nhỏ, chờ duyệt.
+- Giới hạn đồng thời (`ConcurrencyLimiter`) chỉ kiểm qua metadata endpoint, không có test tải.
+- Thời gian phản hồi bằng nhau chỉ chứng minh bằng đếm số phép băm; đo thô bằng curl để Bước 3b.
+- Khóa `key_id` (60 bit) trùng nhau giữa hai key: chưa xử lý thử lại (xác suất không đáng kể; Postgres sẽ trả 500 do UNIQUE).
+- Ổ C: 7,8 GB đầu Bước 2 → **6,9 GB** sau Bước 2 (bin/obj + cache NuGet). Chưa build Docker; Bước 3a phải đo trước khi build.
