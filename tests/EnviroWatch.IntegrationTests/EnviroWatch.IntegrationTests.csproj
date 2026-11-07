@@ -25,6 +25,8 @@
     <!-- Chỉ để đối chiếu chéo bảng metric (đơn vị, số lẻ, thứ tự) của Environmental với Alert/Ingestion. -->
     <ProjectReference Include="..\..\src\Services\Ingestion\EnviroWatch.Ingestion.Worker\EnviroWatch.Ingestion.Worker.csproj" />
     <ProjectReference Include="..\..\src\Services\Environmental\EnviroWatch.Environmental.Api\EnviroWatch.Environmental.Api.csproj" />
+    <!-- Chỉ để đối chiếu chéo bảng luật / quy tắc email / che email của Identity với Alert và Notification. -->
+    <ProjectReference Include="..\..\src\Services\Identity\EnviroWatch.Identity.Api\EnviroWatch.Identity.Api.csproj" />
   </ItemGroup>
 
 </Project>
