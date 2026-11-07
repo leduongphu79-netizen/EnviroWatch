@@ -57,6 +57,24 @@ public static class AdminEndpoints
             return result.Ok ? Results.Ok(AdminUserDto.Create(result.Value!)) : ProblemResults.For(result, ctx);
         });
 
+        // Tầng 2: vai trò developer (design §2.2).
+        admin.MapPut("/users/{id}/role", async (string id, HttpContext ctx, AdminService service) =>
+        {
+            var body = await JsonBody.ReadAsync<SetRoleRequest>(ctx.Request, ctx.RequestAborted);
+            if (body is null)
+            {
+                return ProblemResults.For(IdentityError.InvalidBody, ctx);
+            }
+
+            if (!Guid.TryParseExact(id, "D", out var targetId))
+            {
+                return ProblemResults.For(IdentityError.UserNotFound, ctx);
+            }
+
+            var result = await service.SetRoleAsync(CurrentUser.Get(ctx).Id, targetId, body.Role, ctx.RequestAborted);
+            return result.Ok ? Results.Ok(AdminUserDto.Create(result.Value!)) : ProblemResults.For(result, ctx);
+        });
+
         return admin;
     }
 

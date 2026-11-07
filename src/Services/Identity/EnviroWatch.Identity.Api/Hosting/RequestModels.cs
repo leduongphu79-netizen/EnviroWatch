@@ -16,3 +16,5 @@ public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewP
 public sealed record SubscriptionRequest(string? MinSeverity, string?[]? Rules, bool? Enabled);
 
 public sealed record DisableUserRequest(string? Reason);
+
+public sealed record SetRoleRequest(string? Role);

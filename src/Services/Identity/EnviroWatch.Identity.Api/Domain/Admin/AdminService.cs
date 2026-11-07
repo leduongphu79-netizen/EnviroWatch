@@ -78,6 +78,35 @@ public sealed class AdminService
         return updated;
     }
 
+    /// <summary>
+    /// Tầng 2: cấp / thu vai trò developer (design §2.2). Chỉ nhận <c>user</c> / <c>developer</c>: <c>admin</c> chỉ cấp được bằng CLI
+    /// (§7.2), nên một admin không tạo thêm admin qua API. Đổi vai trò tăng <c>token_version</c>: token cũ hết dùng ở Identity ngay; lần
+    /// refresh kế tiếp phát token mang vai trò mới (không cần thu hồi refresh token).
+    /// </summary>
+    public async Task<Result<UserAccount>> SetRoleAsync(Guid adminId, Guid targetId, string? role, CancellationToken ct)
+    {
+        if (role is not (Roles.User or Roles.Developer))
+        {
+            return IdentityError.InvalidRole;
+        }
+
+        var target = await _users.FindByIdAsync(targetId, ct);
+        var guard = Guard(adminId, target);
+        if (guard != IdentityError.None)
+        {
+            return guard;
+        }
+
+        var updated = await _users.SetRoleAsync(targetId, role, _time.GetUtcNow(), ct);
+        if (updated is null)
+        {
+            return IdentityError.UserNotFound;
+        }
+
+        _log.LogInformation("Role of user {UserId} set to {Role} by {AdminId}", targetId, role, adminId);
+        return updated;
+    }
+
     private static IdentityError Guard(Guid adminId, UserAccount? target)
     {
         if (target is null)
