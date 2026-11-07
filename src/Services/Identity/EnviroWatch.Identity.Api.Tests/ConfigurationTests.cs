@@ -1,5 +1,7 @@
 using System.Text.Json;
 using EnviroWatch.Identity.Api.Tests.Infrastructure;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace EnviroWatch.Identity.Api.Tests;
@@ -20,20 +22,54 @@ public class ConfigurationTests
         Convert.ToBase64String(Enumerable.Repeat((byte)0x41, 48).ToArray()),
     };
 
+    /// <summary>
+    /// Cùng đăng ký options như Program.cs (Bind + ValidateOnStart + validator), kiểm bằng <c>IStartupValidator</c> — tất định. Không dùng
+    /// WebApplicationFactory cho ca khởi động THẤT BẠI: khi host chết lúc start, nó có lúc ném ObjectDisposedException thay cho lỗi gốc (chạy đua).
+    /// </summary>
     [Theory]
     [MemberData(nameof(BadKeys))]
-    public void Service_refuses_to_start_with_a_bad_signing_key_and_does_not_print_it(string key)
+    public void Startup_validation_rejects_a_bad_signing_key_and_does_not_print_it(string key)
     {
-        using var factory = new IdentityApiFactory(settings: new Dictionary<string, string?> { ["Jwt:SigningKey"] = key });
+        var services = new ServiceCollection();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Jwt:Issuer"] = "envirowatch",
+            ["Jwt:Audience"] = "envirowatch-clients",
+            ["Jwt:SigningKey"] = key,
+        }).Build();
+        services.AddOptions<JwtOptions>().Bind(config.GetSection(JwtOptions.SectionName)).ValidateOnStart();
+        services.AddSingleton<IValidateOptions<JwtOptions>, JwtOptionsValidator>();
+        using var provider = services.BuildServiceProvider();
 
-        var error = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
-        var validation = Unwrap(error);
-        var message = string.Join(" | ", validation.Failures);
+        var error = Assert.ThrowsAny<Exception>(() => provider.GetRequiredService<IStartupValidator>().Validate());
+        var message = error.ToString();
         Assert.Contains("Jwt:SigningKey", message);
         Assert.Contains("JWT_SIGNING_KEY", message);
         if (!string.IsNullOrWhiteSpace(key))
         {
-            Assert.DoesNotContain(key.Trim(), error.ToString());
+            Assert.DoesNotContain(key.Trim(), message);
+        }
+    }
+
+    /// <summary>Tiến trình THẬT (chứng minh Program.cs đăng ký ValidateOnStart): khóa xấu → thoát với lỗi, message nêu tên, không nêu giá trị.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("change-me-please-use-a-32-plus-char-key")]
+    [InlineData("ReplaceMeWithARealKeyReplaceMeWithARealKeyReplaceMeWithA")]
+    public async Task Real_process_exits_when_the_signing_key_is_bad(string key)
+    {
+        var (exitCode, output) = await IdentityProcess.RunAsync([], new Dictionary<string, string?>
+        {
+            ["Jwt__SigningKey"] = key,
+            ["ASPNETCORE_URLS"] = "http://127.0.0.1:0",
+            ["ConnectionStrings__Default"] = "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=1",
+        });
+
+        Assert.NotEqual(0, exitCode);
+        Assert.Contains("Jwt:SigningKey", output);
+        if (!string.IsNullOrWhiteSpace(key))
+        {
+            Assert.DoesNotContain(key, output);
         }
     }
 
@@ -85,24 +121,6 @@ public class ConfigurationTests
         Assert.True(jwt.Validate(null, ok).Succeeded);
         Assert.False(jwt.Validate(null, new JwtOptions { Issuer = "i", Audience = "a", SigningKey = ok.SigningKey, AccessTokenLifetime = TimeSpan.FromHours(2) }).Succeeded);
         Assert.False(jwt.Validate(null, new JwtOptions { Issuer = "", Audience = "a", SigningKey = ok.SigningKey }).Succeeded);
-    }
-
-    private static OptionsValidationException Unwrap(Exception error)
-    {
-        for (Exception? e = error; e is not null; e = e.InnerException)
-        {
-            if (e is OptionsValidationException ove)
-            {
-                return ove;
-            }
-
-            if (e is AggregateException agg && agg.InnerExceptions.OfType<OptionsValidationException>().FirstOrDefault() is { } inner)
-            {
-                return inner;
-            }
-        }
-
-        throw new Xunit.Sdk.XunitException($"Không có OptionsValidationException: {error.GetType().Name}");
     }
 }
 
