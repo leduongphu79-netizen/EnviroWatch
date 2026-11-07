@@ -1,0 +1,12 @@
+{
+  "name": "envirowatch-prototype",
+  "version": "0.1.0",
+  "description": "EnviroWatch feature prototype: multi-source environmental measurements, classification and alert rules (zero dependencies).",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "cli": "node src/cli.js",
+    "test": "node --test"
+  }
+}

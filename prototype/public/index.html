@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EnviroWatch — feature prototype</title>
+<style>
+  :root {
+    --ink:#1b2a3a; --muted:#5f6b7a; --line:#dde3ea; --bg:#f4f7fa; --card:#fff;
+    --l0:#2e7d32; --l1:#b78900; --l2:#e65100; --l3:#c62828; --l4:#6a1b9a; --l5:#4e342e;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:#1f3864; color:#fff; padding:14px 24px; display:flex; flex-wrap:wrap; gap:16px; align-items:center; justify-content:space-between; }
+  header h1 { margin:0; font-size:20px; letter-spacing:.2px; }
+  header small { opacity:.75; display:block; font-weight:400; font-size:12px; margin-top:2px; }
+  .badge { display:inline-block; padding:2px 9px; border-radius:99px; font-size:11px; font-weight:600; background:rgba(255,255,255,.18); }
+  main { max-width:1180px; margin:0 auto; padding:18px 24px 40px; }
+  .controls { display:flex; flex-wrap:wrap; gap:14px; align-items:center; margin-bottom:14px; }
+  select { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  .scn button { font:inherit; padding:6px 11px; margin-right:6px; border:1px solid var(--line); background:#fff; border-radius:6px; cursor:pointer; }
+  .scn button:hover { border-color:#1f3864; }
+  .scn button.on { background:#1f3864; color:#fff; border-color:#1f3864; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted); margin:22px 0 8px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-left:5px solid var(--c,#999); border-radius:8px; padding:11px 13px 9px; }
+  .card .name { color:var(--muted); font-size:12px; }
+  .card .val { font-size:26px; font-weight:650; margin:2px 0; }
+  .card .val span { font-size:12px; font-weight:500; color:var(--muted); margin-left:3px; }
+  .cat { display:inline-block; font-size:11px; font-weight:650; color:#fff; background:var(--c,#999); border-radius:4px; padding:1px 7px; }
+  .src { float:right; font-size:10.5px; color:var(--muted); margin-top:3px; }
+  .alt { font-size:10.5px; color:var(--muted); margin-top:3px; }
+  svg { width:100%; height:34px; margin-top:6px; display:block; }
+  .two { display:grid; grid-template-columns:1.2fr 1fr; gap:14px; }
+  @media (max-width:820px){ .two { grid-template-columns:1fr; } }
+  .panel { background:#fff; border:1px solid var(--line); border-radius:8px; padding:6px 14px 12px; }
+  .alert { border-left:4px solid var(--c); padding:7px 10px; margin:9px 0; background:#fbfcfd; border-radius:0 6px 6px 0; }
+  .alert b { font-size:13px; }
+  .tag { font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px; background:#e8eaf6; color:#283593; margin-left:6px; vertical-align:1px; }
+  .tag.crit { background:#ffebee; color:#b71c1c; }
+  .alert .why { font-size:12px; color:var(--muted); }
+  .alert .adv { font-size:12px; margin-top:2px; }
+  .none { color:var(--muted); padding:10px 0; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  td, th { text-align:left; padding:5px 4px; border-bottom:1px solid var(--line); }
+  .ok { color:var(--l0); font-weight:650; } .bad { color:var(--l3); font-weight:650; }
+  .ev { font-size:12px; padding:4px 0; border-bottom:1px solid var(--line); }
+  .ev time { color:var(--muted); margin-right:6px; }
+  footer { color:var(--muted); font-size:12px; margin-top:22px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>EnviroWatch <span class="badge" id="mode"></span><small>Feature prototype — how each measurement is collected, classified and alerted on</small></h1>
+  </div>
+  <div style="display:flex;gap:14px;align-items:center">
+    <a href="/map.html" style="color:#fff;text-decoration:none;background:rgba(255,255,255,.18);padding:4px 11px;border-radius:5px;font-size:13px">🗺 Open map view</a>
+    <div class="badge" id="updated">loading…</div>
+  </div>
+</header>
+<main>
+  <div class="controls">
+    <label>Region <select id="region"></select></label>
+    <div class="scn" id="scenarios"><span style="color:var(--muted);margin-right:8px">Demo scenario:</span></div>
+  </div>
+
+  <div id="groups"></div>
+
+  <h2>Alerts</h2>
+  <div class="two">
+    <div class="panel"><h2 style="margin-top:10px">Active now</h2><div id="active"></div></div>
+    <div class="panel"><h2 style="margin-top:10px">Event log (raised / resolved)</h2><div id="events"></div></div>
+  </div>
+
+  <h2>Data sources (last poll)</h2>
+  <div class="panel"><table id="sources"></table></div>
+
+  <footer>Prototype for lecturer review. Values are simulated unless the source column says open-meteo or waqi. Category thresholds are illustrative.</footer>
+</main>
+
+<script>
+const COLORS = ['--l0','--l1','--l2','--l3','--l4','--l5'];
+const lvlColor = (l) => `var(${COLORS[Math.min(5, l)]})`;
+const $ = (id) => document.getElementById(id);
+let state = { region: 'hcmc', groups: [], scenarios: [], scenario: 'normal' };
+
+async function j(url, opts) { const r = await fetch(url, opts); return r.json(); }
+const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit', second:'2-digit' });
+
+function spark(points, color) {
+  if (!points || points.length < 2) return '';
+  const vs = points.map(p => p.v), min = Math.min(...vs), max = Math.max(...vs), span = (max - min) || 1;
+  const pts = points.map((p, i) => `${(i / (points.length - 1) * 200).toFixed(1)},${(30 - (p.v - min) / span * 26 - 2).toFixed(1)}`).join(' ');
+  return `<svg viewBox="0 0 200 32" preserveAspectRatio="none"><polyline fill="none" stroke="${color}" stroke-width="1.8" points="${pts}"/></svg>`;
+}
+
+function renderCard(m, hist) {
+  const c = lvlColor(m.category.level);
+  const alt = m.alternatives.length ? `<div class="alt">other source: ${m.alternatives.map(a => `${a.source} ${Number(a.value).toFixed(0)}`).join(', ')}</div>` : '';
+  return `<div class="card" style="--c:${c}">
+    <div class="name">${m.label}<span class="src">${m.source}</span></div>
+    <div class="val">${m.display}<span>${m.unit}</span></div>
+    <span class="cat">${m.category.label}</span>${alt}
+    ${spark(hist[m.metric], c)}
+  </div>`;
+}
+
+function renderAlert(a) {
+  const c = a.severity === 'critical' ? 'var(--l3)' : 'var(--l2)';
+  const why = a.conditions.map(x => `${x.metric} ${x.op} ${x.value} (now ${Number(x.actual).toFixed(1)})`).join(' &nbsp;AND&nbsp; ');
+  return `<div class="alert" style="--c:${c}"><b>${a.name}</b>
+    ${a.composite ? '<span class="tag">COMPOSITE</span>' : ''}<span class="tag ${a.severity === 'critical' ? 'crit' : ''}">${a.severity.toUpperCase()}</span>
+    <div class="why">${why}</div><div class="adv">${a.advice}</div></div>`;
+}
+
+async function refresh() {
+  const r = state.region;
+  const [cur, hist, alerts, src] = await Promise.all([
+    j(`/api/current?region=${r}`), j(`/api/history?region=${r}&hours=24`), j(`/api/alerts?region=${r}`), j(`/api/sources?region=${r}`),
+  ]);
+  $('mode').textContent = cur.mode + ' mode';
+  $('updated').textContent = 'updated ' + hhmm(cur.updatedAt);
+  state.scenario = cur.scenario;
+  document.querySelectorAll('.scn button').forEach(b => b.classList.toggle('on', b.dataset.id === state.scenario));
+
+  $('groups').innerHTML = state.groups.map(g => {
+    const items = cur.metrics.filter(m => m.group === g.id);
+    return items.length ? `<h2>${g.label}</h2><div class="grid">${items.map(m => renderCard(m, hist)).join('')}</div>` : '';
+  }).join('');
+
+  $('active').innerHTML = alerts.active.length ? alerts.active.map(renderAlert).join('') : '<div class="none">No active alerts. Pick a demo scenario above to trigger some.</div>';
+  $('events').innerHTML = alerts.events.length
+    ? alerts.events.slice(0, 8).map(e => `<div class="ev"><time>${hhmm(e.ts)}</time><b style="color:${e.type === 'raised' ? 'var(--l2)' : 'var(--l0)'}">${e.type}</b> ${e.name}${e.composite ? ' <span class="tag">COMPOSITE</span>' : ''}</div>`).join('')
+    : '<div class="none">No events yet.</div>';
+
+  $('sources').innerHTML = '<tr><th>Adapter</th><th>Status</th><th>Detail</th></tr>' + src.map(s =>
+    `<tr><td>${s.adapter}</td><td class="${s.ok ? 'ok' : 'bad'}">${s.ok ? 'ok' : 'FAILED'}</td><td>${s.error ?? (s.filled ? `filled ${s.filled.length} missing metrics` : s.scenario ? `override: ${s.scenario}` : `${s.count} readings, ${s.ms} ms`)}</td></tr>`).join('');
+}
+
+async function init() {
+  const [regions, scenarios, meta] = await Promise.all([j('/api/regions'), j('/api/scenarios'), j('/api/metrics')]);
+  const want = new URLSearchParams(location.search).get('region');
+  state.groups = meta.groups; state.scenarios = scenarios;
+  state.region = regions.find(r => r.id === want)?.id || regions[0].id;
+  $('region').innerHTML = regions.map(r => `<option value="${r.id}">${r.name}</option>`).join('');
+  $('region').value = state.region;
+  $('region').onchange = (e) => { state.region = e.target.value; refresh(); };
+  scenarios.forEach(s => {
+    const b = document.createElement('button'); b.textContent = s.label; b.title = s.description; b.dataset.id = s.id;
+    b.onclick = async () => { await j('/api/scenario', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ region: state.region, scenario: s.id }) }); refresh(); };
+    $('scenarios').appendChild(b);
+  });
+  await refresh();
+  setInterval(refresh, 3000);
+}
+init();
+</script>
+</body>
+</html>
