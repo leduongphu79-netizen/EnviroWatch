@@ -669,3 +669,32 @@ Yêu cầu bổ sung cho Bước 2:
 - [ ] Rà soát các dải minh họa: CO, temperature, humidity, rainfall, wind, noise (§5.2).
 - [ ] Phase 2: `AlertResolved` (cả nhóm quyết) → số alert trên `/map` theo §6.2 (i).
 - [ ] Phase 2: cài retention §8; JWT §7; migrations EF (§9.1).
+
+### 13.2 Kết quả Bước 2 (2026-11-07)
+
+**Test:** `EnviroWatch.Environmental.Api.Tests` **224/224** (gồm smoke test cũ); `EnviroWatch.IntegrationTests` 9/9 (thêm 3
+test `MetricTableCrossCheckTests`). 25 test cần `postgres` đang chạy (`PostgresReadingStoreTests`, `PostgresEndpointTests`,
+`QueryPlanTests`), chạy trên `environmental_test_<guid>`, DROP khi xong. Sau khi chạy: không còn DB `environmental_test_%`,
+`environmental_db` vẫn chỉ có `SchemaMarkers`. Bước 2 **không** chạm RabbitMQ (harness in-memory).
+
+**EXPLAIN (ANALYZE, BUFFERS)** trên 54.600 dòng (150 chu kỳ × 28 vùng × 13 metric, đã `ANALYZE`). Plan đầy đủ in ra output
+của `QueryPlanTests`; test đỏ nếu có `Seq Scan on readings` hoặc node index đọc hơn 1 dòng mỗi lần dò.
+
+| Truy vấn | Node quét | Dòng đọc | Buffers | Thời gian chạy |
+|---|---|---|---|---|
+| current (Hà Nội × 13) | `Index Scan Backward using pk_readings`, `rows=1 loops=13` | 13 | shared hit=52 | 0,151 ms |
+| map (28 × 5) | `Index Scan Backward using pk_readings`, `rows=1 loops=140` | 140 | shared hit=560 | 1,070 ms |
+
+Không có Seq Scan, không quét lịch sử vùng: mỗi cặp (vùng, metric) đúng 4 buffer (độ sâu B-tree).
+
+**Thử đột biến** (sửa tạm từng chỗ, chạy test, khôi phục): 11/11 bị bắt — `ON CONFLICT DO UPDATE`, `DESC→ASC`, in-memory
+lấy theo thứ tự ghi, cận trên loại trừ, `now+5m` bị bỏ, lệch gốc `date_bin`, `detail` phản chiếu input, 500 lộ
+`ex.Message`, `activeAlerts: 0`, sai hằng `mulberry32`, không log trùng khác giá trị.
+
+**Khác bản nháp:**
+- Bootstrapper chạy trong `SchemaBootstrapService` (hosted service đăng ký **trước** MassTransit) thay vì code trước
+  `app.Run()`: bảng có trước khi bus nhận message, và test `WebApplicationFactory` gỡ được nó để không chạm DB.
+- Ghi chú `rainfall` trả ra API bằng tiếng Anh (như mọi nhãn khác): *"Approximately the average mm per hour; not total rainfall."*
+- `Source`/`Metric` của message bị bỏ được làm sạch (`LogText.Safe`: cắt 64 ký tự, thay ký tự điều khiển) trước khi log,
+  để message rác không giả được dòng log.
+- Hướng gió giữ khả năng trả `360` như prototype (làm tròn 359,5+), để parity tuyệt đối.
