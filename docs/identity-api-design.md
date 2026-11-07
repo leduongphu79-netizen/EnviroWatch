@@ -787,7 +787,7 @@ vẫn chỉ có `SchemaMarkers`. Bước 2 **không** chạm RabbitMQ (harness i
 **Kiểm hạn token:** `LifetimeValidator` riêng dùng `TimeProvider` của host. Đã kiểm: DLL `Microsoft.IdentityModel.Tokens` /
 `JsonWebTokens` 8.0.1 không tham chiếu `TimeProvider` (lấy giờ hệ thống). Delegate tự đòi có `exp`; skew 30 s (+15:29 còn, +15:30 hết).
 
-**Thử đột biến** (script `.tmp/mutations/run_mutations.py`: sửa → chạy test liên quan → khôi phục → kiểm SHA-256 mọi file nguồn):
+**Thử đột biến** (script tạm trong `.tmp/`, đã xóa sau khi chạy: sửa → chạy test liên quan → khôi phục → kiểm SHA-256 mọi file nguồn):
 
 | Phần | Kết quả | Ghi chú |
 |---|---|---|
