@@ -142,6 +142,28 @@ public sealed class EndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Error_details_never_name_an_internal_path()
+    {
+        // Service nằm sau Gateway: một đường dẫn /api/v1/... trong detail sẽ sai với client gọi qua /api/environmental/...
+        foreach (var url in new[]
+                 {
+                     "/api/v1/regions/atlantis/current", "/api/v1/regions/HANOI/current",
+                     "/api/v1/regions/hanoi/history?metric=xyz", "/api/v1/regions/hanoi/history?metric=aqi&hours=0",
+                 })
+        {
+            using var doc = JsonDocument.Parse(await (await _client.GetAsync(url)).Content.ReadAsStringAsync());
+            var detail = doc.RootElement.GetProperty("detail").GetString()!;
+            Assert.DoesNotContain("/api", detail);
+            Assert.DoesNotContain("/v1", detail);
+        }
+
+        using var notFound = JsonDocument.Parse(await (await _client.GetAsync("/api/v1/regions/atlantis/current")).Content.ReadAsStringAsync());
+        Assert.Equal(
+            "No monitored region matches this identifier. Use the regions endpoint to list valid identifiers.",
+            notFound.RootElement.GetProperty("detail").GetString());
+    }
+
+    [Fact]
     public async Task Error_body_never_reflects_client_input()
     {
         const string probe = "zz<script>alert(1)</script>";
