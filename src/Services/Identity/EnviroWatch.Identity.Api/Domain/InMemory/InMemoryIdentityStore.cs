@@ -1,4 +1,5 @@
 using EnviroWatch.Identity.Api.Domain.Accounts;
+using EnviroWatch.Identity.Api.Domain.ApiKeys;
 using EnviroWatch.Identity.Api.Domain.Subscriptions;
 
 namespace EnviroWatch.Identity.Api.Domain.InMemory;
@@ -8,8 +9,9 @@ namespace EnviroWatch.Identity.Api.Domain.InMemory;
 /// nguyên tử, giới hạn subscription kiểm-và-chèn nguyên tử, xóa user thì xóa theo. Một khóa chung cho mọi thao tác — đủ cho test,
 /// không dùng ở production.
 /// </summary>
-public sealed class InMemoryIdentityStore : IUserStore, IRefreshTokenStore, ILoginThrottleStore, ISubscriptionStore
+public sealed class InMemoryIdentityStore : IUserStore, IRefreshTokenStore, ILoginThrottleStore, ISubscriptionStore, IApiKeyStore
 {
+    private readonly Dictionary<Guid, ApiKey> _apiKeys = [];
     private readonly Lock _gate = new();
     private readonly Dictionary<Guid, UserAccount> _users = [];
     private readonly Dictionary<string, RefreshTokenRecord> _refreshByHash = [];
@@ -248,6 +250,54 @@ public sealed class InMemoryIdentityStore : IUserStore, IRefreshTokenStore, ILog
             }
 
             return Task.FromResult(true);
+        }
+    }
+
+    // ---------------- API keys (Tầng 2) ----------------
+
+    public Task<bool> TryCreateAsync(ApiKey key, int maxActive, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            if (!_users.ContainsKey(key.UserId) || _apiKeys.Values.Count(k => k.UserId == key.UserId && k.IsActive) >= maxActive
+                || _apiKeys.Values.Any(k => k.KeyId == key.KeyId))
+            {
+                return Task.FromResult(false);
+            }
+
+            _apiKeys[key.Id] = key;
+            return Task.FromResult(true);
+        }
+    }
+
+    Task<IReadOnlyList<ApiKey>> IApiKeyStore.ListAsync(Guid userId, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            IReadOnlyList<ApiKey> list = _apiKeys.Values.Where(k => k.UserId == userId).OrderBy(k => k.CreatedAt).ThenBy(k => k.Id).ToList();
+            return Task.FromResult(list);
+        }
+    }
+
+    public Task<bool> RevokeAsync(Guid userId, Guid id, DateTimeOffset now, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            if (!_apiKeys.TryGetValue(id, out var key) || key.UserId != userId)
+            {
+                return Task.FromResult(false);
+            }
+
+            _apiKeys[id] = key with { RevokedAt = key.RevokedAt ?? now };
+            return Task.FromResult(true);
+        }
+    }
+
+    public Task<ApiKey?> FindByKeyIdAsync(string keyId, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_apiKeys.Values.FirstOrDefault(k => k.KeyId == keyId));
         }
     }
 

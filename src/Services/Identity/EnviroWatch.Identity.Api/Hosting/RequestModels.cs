@@ -18,3 +18,5 @@ public sealed record SubscriptionRequest(string? MinSeverity, string?[]? Rules, 
 public sealed record DisableUserRequest(string? Reason);
 
 public sealed record SetRoleRequest(string? Role);
+
+public sealed record CreateApiKeyRequest(string? Name);

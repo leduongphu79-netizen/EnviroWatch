@@ -1,6 +1,7 @@
 using EnviroWatch.Contracts.Regions;
 using EnviroWatch.Identity.Api.Domain;
 using EnviroWatch.Identity.Api.Domain.Accounts;
+using EnviroWatch.Identity.Api.Domain.ApiKeys;
 using EnviroWatch.Identity.Api.Domain.Rules;
 using EnviroWatch.Identity.Api.Domain.Subscriptions;
 
@@ -61,6 +62,21 @@ public sealed record AdminUserDto(
 {
     public static AdminUserDto Create(UserAccount u) =>
         new(u.Id, u.Email, u.DisplayName, u.Role, u.Status, u.CreatedAt, u.DisabledAt, u.DisabledBy, u.DisabledReason);
+}
+
+/// <summary>Danh sách key: KHÔNG có key đầy đủ, KHÔNG có hash — chỉ tiền tố công khai để nhận diện.</summary>
+public sealed record ApiKeyDto(
+    Guid Id, string Name, string Prefix, IReadOnlyList<string> Scopes, DateTimeOffset CreatedAt, DateTimeOffset? LastUsedAt, DateTimeOffset? RevokedAt)
+{
+    public static ApiKeyDto Create(ApiKey k) =>
+        new(k.Id, k.Name, ApiKeyFormat.DisplayPrefix(k.KeyId), k.Scopes, k.CreatedAt, k.LastUsedAt, k.RevokedAt);
+}
+
+/// <summary>Phản hồi DUY NHẤT có <see cref="Key"/> đầy đủ (lúc tạo).</summary>
+public sealed record CreatedApiKeyDto(Guid Id, string Name, string Prefix, string Key, IReadOnlyList<string> Scopes, DateTimeOffset CreatedAt)
+{
+    public static CreatedApiKeyDto Create(CreatedApiKey c) =>
+        new(c.Key.Id, c.Key.Name, ApiKeyFormat.DisplayPrefix(c.Key.KeyId), c.FullKey, c.Key.Scopes, c.Key.CreatedAt);
 }
 
 public sealed record PageDto<T>(IReadOnlyList<T> Items, int Page, int PageSize, long Total);

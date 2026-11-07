@@ -68,6 +68,23 @@ public static class IdentityDbBootstrapper
           last_failure_at  timestamptz NOT NULL,
           locked_until     timestamptz NULL
         );
+
+        -- Tầng 2: API key. Chỉ lưu SHA-256 của phần secret; key_id là phần công khai dùng để tra cứu.
+        CREATE TABLE IF NOT EXISTS api_keys (
+          id           uuid        PRIMARY KEY,
+          user_id      uuid        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          key_id       text        NOT NULL,
+          secret_hash  bytea       NOT NULL,
+          name         text        NOT NULL,
+          -- Dùng ARRAY[...], KHÔNG dùng literal mảng có ngoặc nhọn: ExecuteSqlRawAsync coi ngoặc nhọn là chỗ giữ tham số (FormatException).
+          scopes       text[]      NOT NULL DEFAULT ARRAY['read'],
+          created_at   timestamptz NOT NULL,
+          last_used_at timestamptz NULL,
+          revoked_at   timestamptz NULL,
+          CONSTRAINT ux_api_keys_key_id UNIQUE (key_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_api_keys_user ON api_keys (user_id);
         """;
 
     public static async Task EnsureSchemaAsync(IdentityDbContext db, CancellationToken ct = default)

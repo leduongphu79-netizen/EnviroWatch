@@ -7,6 +7,7 @@ using EnviroWatch.Identity.Api.Data;
 using EnviroWatch.Identity.Api.Domain;
 using EnviroWatch.Identity.Api.Domain.Accounts;
 using EnviroWatch.Identity.Api.Domain.Admin;
+using EnviroWatch.Identity.Api.Domain.ApiKeys;
 using EnviroWatch.Identity.Api.Domain.Security;
 using EnviroWatch.Identity.Api.Domain.Subscriptions;
 using EnviroWatch.Identity.Api.Hosting;
@@ -48,6 +49,7 @@ builder.Services.AddSingleton<IUserStore, PostgresUserStore>();
 builder.Services.AddSingleton<IRefreshTokenStore, PostgresRefreshTokenStore>();
 builder.Services.AddSingleton<ILoginThrottleStore, PostgresLoginThrottleStore>();
 builder.Services.AddSingleton<ISubscriptionStore, PostgresSubscriptionStore>();
+builder.Services.AddSingleton<IApiKeyStore, PostgresApiKeyStore>();
 
 // ---- bảo mật ----
 builder.Services.AddSingleton<IPasswordHasher, BCryptPasswordHasher>();
@@ -59,6 +61,7 @@ builder.Services.AddSingleton<ISecretGenerator, RandomSecretGenerator>();
 builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<SubscriptionService>();
 builder.Services.AddSingleton<AdminService>();
+builder.Services.AddSingleton<ApiKeyService>();
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
 builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
@@ -118,7 +121,11 @@ app.MapGet("/", () => Results.Ok(new { service = "identity", status = "alive" })
 var v1 = app.MapGroup("/api/v1");
 v1.MapAuthEndpoints();
 v1.MapRuleEndpoints();
-v1.MapGroup("/me").RequireAuthorization(IdentityPolicies.User).MapMeEndpoints();
+var me = v1.MapGroup("/me").RequireAuthorization(IdentityPolicies.User);
+me.MapMeEndpoints();
+
+// Tầng 2: policy developer CỘNG THÊM vào policy user của group /me.
+me.MapGroup("/api-keys").RequireAuthorization(IdentityPolicies.Developer).MapApiKeyEndpoints();
 v1.MapGroup("/admin").RequireAuthorization(IdentityPolicies.Admin).MapAdminEndpoints();
 
 app.Run();

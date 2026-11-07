@@ -19,6 +19,14 @@ public sealed class IdentityServiceOptions
     public SubscriptionOptions Subscriptions { get; set; } = new();
 
     public MaintenanceOptions Maintenance { get; set; } = new();
+
+    public ApiKeyOptions ApiKeys { get; set; } = new();
+}
+
+public sealed class ApiKeyOptions
+{
+    /// <summary>Số key CÒN HIỆU LỰC tối đa mỗi người (key đã thu hồi không tính).</summary>
+    public int MaxActivePerUser { get; set; } = 5;
 }
 
 public sealed class PasswordOptions
@@ -87,6 +95,11 @@ public sealed class IdentityServiceOptionsValidator : IValidateOptions<IdentityS
         if (o.Subscriptions.MaxPerUser is < 1 or > 28)
         {
             errors.Add("Identity:Subscriptions:MaxPerUser phải trong khoảng 1..28 (số vùng của RegionCatalog).");
+        }
+
+        if (o.ApiKeys.MaxActivePerUser is < 1 or > 50)
+        {
+            errors.Add("Identity:ApiKeys:MaxActivePerUser phải trong khoảng 1..50.");
         }
 
         if (o.Maintenance.Interval < TimeSpan.FromMinutes(1))

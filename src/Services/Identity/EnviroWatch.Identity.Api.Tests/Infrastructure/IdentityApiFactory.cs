@@ -1,4 +1,5 @@
 using EnviroWatch.Identity.Api.Domain;
+using EnviroWatch.Identity.Api.Domain.ApiKeys;
 using EnviroWatch.Identity.Api.Domain.InMemory;
 using EnviroWatch.Identity.Api.Hosting;
 using MassTransit;
@@ -24,16 +25,19 @@ public sealed class IdentityApiFactory : WebApplicationFactory<Program>
     private readonly IRefreshTokenStore _refreshTokens;
     private readonly ILoginThrottleStore _throttle;
     private readonly ISubscriptionStore _subscriptions;
+    private readonly IApiKeyStore _apiKeys;
 
     public IdentityApiFactory(
         InMemoryIdentityStore? store = null,
         ManualTimeProvider? time = null,
         IDictionary<string, string?>? settings = null,
         CapturingLoggerProvider? logs = null,
-        (IUserStore, IRefreshTokenStore, ILoginThrottleStore, ISubscriptionStore)? stores = null)
+        (IUserStore, IRefreshTokenStore, ILoginThrottleStore, ISubscriptionStore)? stores = null,
+        IApiKeyStore? apiKeys = null)
     {
         Store = store ?? new InMemoryIdentityStore();
         (_users, _refreshTokens, _throttle, _subscriptions) = stores ?? (Store, Store, Store, Store);
+        _apiKeys = apiKeys ?? Store;
         Time = time ?? new ManualTimeProvider(TestData.Now);
         SigningKey = TestData.NewSigningKey();
         _logs = logs;
@@ -69,6 +73,7 @@ public sealed class IdentityApiFactory : WebApplicationFactory<Program>
             Replace(services, _refreshTokens);
             Replace(services, _throttle);
             Replace(services, _subscriptions);
+            Replace(services, _apiKeys);
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Time);
 
