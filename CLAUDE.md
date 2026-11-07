@@ -110,6 +110,7 @@ hiện các con số dưới đây đang đồng nhất, giữ nguyên như vậ
 | `coverlet.collector` | **6.0.4** | cả 6 project test |
 | `Testcontainers.PostgreSql` | **4.0.0** | IntegrationTests |
 | `Testcontainers.RabbitMq` | **4.0.0** | IntegrationTests |
+| `Microsoft.AspNetCore.Mvc.Testing` | **10.0.0** | Environmental.Api.Tests (kéo `Microsoft.AspNetCore.TestHost` 10.0.0; thêm 2026-11-07 cho `WebApplicationFactory`) |
 
 ### Docker base image
 
@@ -170,15 +171,16 @@ src/
       EnviroWatch.Notification.Worker.Tests/
 tests/
   EnviroWatch.IntegrationTests/  # contract shape + đối chiếu chéo bảng luật Alert↔Notification + bảng của tools/
+                                 # + bảng metric Environmental↔Alert/Ingestion (đơn vị, số lẻ, thứ tự)
 ```
 
 ## Port map (dev — host → container)
 
 | Dịch vụ              | Host  | Container | Ghi chú                             |
 |----------------------|-------|-----------|-------------------------------------|
-| Gateway (YARP)       | 5000  | 8080      | cổng vào duy nhất ra ngoài          |
+| Gateway (YARP)       | 5000  | 8080      | cổng vào duy nhất ra ngoài; `/api/environmental/*` → Environmental `/api/v1/*` |
 | Identity.Api         | 5001  | 8080      | JWT, API key, subscription          |
-| Environmental.Api    | 5002  | 8080      | time-series readings                |
+| Environmental.Api    | 5002  | 8080      | time-series readings, REST `/api/v1/*` |
 | Ingestion.Worker     | —     | —         | poll external sources, publish      |
 | Alert.Worker         | —     | —         | consume → đánh giá → publish        |
 | Notification.Worker  | —     | —         | consume alert → gửi email + lưu     |
@@ -403,6 +405,75 @@ Thiết kế + quyết định đã chốt: `docs/notification-service-design.md
 - **TODO (chore(deps) sau):** `System.Security.Cryptography.Pkcs` 9.0.0 (Environmental.Api, Identity.Api, qua
   `Microsoft.EntityFrameworkCore.Design`) và `SSH.NET` 2023.0.0 (IntegrationTests, qua Testcontainers 4.0.0) còn cảnh báo.
 
+## Environmental API (Phase 1 — đã xong)
+
+Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-api-design.md` (§13). Nguồn tham chiếu: `prototype/src/metrics.js`,
+`store.js`, `server.js`, `fires.js`, `adapters/simulated.js`.
+
+- **Project test: `EnviroWatch.Environmental.Api.Tests`** — 225 test (unit thuần, MassTransit harness in-memory,
+  `WebApplicationFactory` ở môi trường `Production`, 25 test trên Postgres thật kèm `EXPLAIN`). Cần `docker compose up -d postgres`;
+  database riêng `environmental_test_<guid>` (có sẵn `"SchemaMarkers"` như Phase 0), DROP khi xong; **không** chạm `environmental_db`
+  hay RabbitMQ. `IntegrationTests` có thêm `MetricTableCrossCheckTests` (3 test).
+- **Cấu trúc:** `Domain/` thuần (`MetricDefinitions` + `MetricClassifier`, `MeasurementValidator` + `MeasurementRecorder`,
+  `RegionResolver`, `HistoryRequestParser`, `BucketPlanner`, `ReadingQueryService`, `Simulation/`, `InMemory/`), `Data/` (Npgsql trực
+  tiếp: `PostgresReadingStore`, `EnvironmentalDbBootstrapper`), `Messaging/` (queue `environmental-measurement-recorded`), `Hosting/`
+  (endpoint, ProblemDetails, DTO, `SchemaBootstrapService`, tên policy dành cho Phase 2).
+- **Bảng `readings`:** PK `(region_id, metric, recorded_at)` + `INSERT ... ON CONFLICT DO NOTHING` → giao lại không tạo dòng thứ hai,
+  trùng khóa khác giá trị **giữ bản đầu** + log Warning. Timestamp cắt về micro giây, UTC. PK là index duy nhất (đủ cho chống trùng,
+  history, current). Bootstrapper `CREATE TABLE IF NOT EXISTS` chạy trong hosted service đăng ký **trước** MassTransit.
+- **Current** = truy vấn `readings` bằng `LATERAL ... ORDER BY recorded_at DESC LIMIT 1` (không có bảng `current_readings`), nên message
+  đến sai thứ tự không làm current thụt lùi. `EXPLAIN` trên 54.600 dòng: `Index Scan Backward using pk_readings`, `rows=1` mỗi lần dò,
+  current 0,15 ms, map 1,07 ms. **Không** dùng `DISTINCT ON` (Postgres 16 không có skip scan → quét cả lịch sử vùng).
+- **Consumer là vỏ mỏng:** metric lạ, value không hữu hạn, `RegionId` lạ, timestamp mặc định hoặc **> now + 5 phút**, `Source`/`Unit` có
+  ký tự điều khiển hoặc quá dài → log Warning (đã làm sạch) rồi bỏ, **không throw**. Không ghi theo lô, không partition (INSERT giao hoán).
+- **Endpoint** (dưới `/api/v1`; `/health` ở gốc). Qua Gateway: `http://localhost:5000/api/environmental/<...>`.
+
+  | Endpoint | Ghi chú |
+  |---|---|
+  | `GET regions` | 28 vùng từ `RegionCatalog` |
+  | `GET metrics` | 13 metric: nhãn, đơn vị, số lẻ, dải (`upTo: null` = ∞), màu `--l0..--l5` của prototype, `standard`, `illustrative`; `rainfall` có ghi chú "average mm per hour, not total" |
+  | `GET regions/{slug\|guid}/current` | Luôn 13 phần tử; metric thiếu → `value: null`; `source`, `category`, `stale` |
+  | `GET regions/{slug\|guid}/history?metric=&hours=` | `metric` bắt buộc; `hours` 1..720 (mặc định 24); bucket 15m/30m/1h/3h/6h tự chọn, ≤ 200 điểm; avg/min/max/count; bỏ bucket rỗng |
+  | `GET map` | 28 vùng; `activeAlerts: null` (không phải 0); `windDirection: {degrees, simulated: true}` |
+  | `GET fires` | Điểm cháy **mô phỏng**, `simulated: true`, `source: simulated-firms`, đổi theo ngày UTC |
+
+  Lỗi: 400 (`invalid-region`/`invalid-metric`/`invalid-hours`) và 404 (`region-not-found`) dạng `application/problem+json`; `detail` là
+  câu viết sẵn, không phản chiếu input, không nêu đường dẫn; 500 qua `ExceptionMiddleware` (chỉ `type/title/status/traceId`).
+- **Cấu hình `Environmental:*`** (biến môi trường `Environmental__*`, chưa đưa vào compose/`.env`): `StaleAfter` = `00:30:00`
+  (2× chu kỳ Ingestion, khớp `Alert:ReadingTtl`), `FutureTolerance` = `00:05:00`.
+- **Dải phân loại:** AQI / PM2.5 / PM10 theo US EPA; NO2 / SO2 / O3 theo European AQI theo giờ (bản prototype); UV theo WHO; CO,
+  temperature, humidity, rainfall, wind, noise là **minh họa tự đặt**. Hướng gió và `fires` là **dữ liệu mô phỏng** (port tất định từ
+  prototype, `hash`/`mulberry32` tự viết, test parity với giá trị tính bằng node).
+- **Auth:** Phase 1 công khai phía sau Gateway. Phase 2 bật JWT bằng `.RequireAuthorization(EnvironmentalPolicies.Read)` trên route group
+  `/api/v1` trong `Program.cs` + policy YARP ở Gateway — handler không đổi.
+- **Đã chạy end-to-end** (Bước 3a–3c, 2026-11-07, chế độ Simulated):
+  - 3a: 7 chu kỳ 1 phút → 2548 = 364×7 dòng, 364 cặp, 0 trùng, queue tồn 0, không có `_error`; restart service 2 lần không mất dữ liệu;
+    publish trùng ×3 → 1 dòng; số đo lùi 2 giờ → current không đổi, history thêm điểm; +10 phút → bỏ + Warning; metric lạ → bỏ.
+  - 3b: curl cổng 5002 và qua Gateway 5000 cho kết quả giống nhau; mọi ca lỗi đúng mã, body không lộ nội bộ; route identity vẫn 200;
+    URL cũ `/api/environmental/api/v1/...` → 404.
+  - 3c: Alert xả backlog 2918 message trong ~13 s; Hà Nội aqi=162 + humidity=92 → raise 2, Alice 2 mail, Bao/Chi 0; phát lại ×3 → không gì
+    mới; về bình thường → 2 `resolved`, 0 mail, 0 event; current/map qua Gateway cập nhật đúng; đối chiếu `environmental_db.readings` ↔
+    `alert_db.region_readings`: **364/364 khớp** (cả trước và sau khi ingestion ghi đè dữ liệu kịch bản). Dữ liệu kịch bản đã dọn
+    (`source LIKE 'manual-%'` + dòng G2 của alert/notification).
+- **TODO:**
+  - Health qua Gateway (Phase 3): `/api/environmental/health` trả 404 vì route mới ánh xạ sang `/api/v1/health`; `/health` gọi thẳng
+    cổng 5002 vẫn chạy. Đã chấp nhận, chưa thêm route.
+  - Đối chiếu dải NO2/SO2/O3 với bản European AQI (EEA) hiện hành **trước khi nộp**; rà soát các dải minh họa.
+  - Retention (Phase 2): raw 7 ngày / bảng giờ 90 ngày / bảng ngày không xóa (lưu `sum`+`count`) — chỉ mới thiết kế (design §8).
+  - `AlertResolved` (cả nhóm quyết) → Environmental giữ read model alert đang hoạt động → `activeAlerts` có số đúng (design §6.2 (i)).
+  - Hướng gió và `fires` đang là dữ liệu mô phỏng; dữ liệu thật cần metric/event mới trong Contracts (design §6.1 (ii)).
+  - Gom bảng metric (đơn vị, số lẻ, thứ tự) của Alert/Ingestion/Environmental lên BuildingBlocks.
+
+## Giới hạn đã biết
+
+- **Alert chưa chặn số đo có timestamp tương lai** (Environmental chặn quá now + 5 phút); Ingestion luôn dùng thời điểm poll nên chỉ
+  message thủ công hoặc lệch đồng hồ mới gây ra. Đã thấy thật ở 3c: một message thủ công +10 phút bị Environmental bỏ nhưng nằm trong
+  `alert_db.region_readings` cho tới khi số đo mới hơn ghi đè. Hướng sửa gợi ý: thêm cùng dung sai 5 phút vào consumer của Alert.
+- Queue durable của worker đang tắt vẫn nhận message (ví dụ `alert-measurement-recorded` tích 2918 message trong 3a/3b) và worker xử lý
+  dồn khi bật lại — đúng thiết kế, nhưng phải tính tới khi kiểm chứng một service riêng lẻ.
+- Các service dùng Npgsql in `Cannot load library libgssapi_krb5.so.2` lúc kết nối lần đầu (image không có GSSAPI) — vô hại, kết nối vẫn chạy.
+- `docker compose up` tạo lại container `postgres` mỗi lần (dữ liệu trong volume vẫn còn) — chưa tìm nguyên nhân.
+
 ## Lưu ý khi build Docker
 
 Repo có `.dockerignore` loại `**/bin/` và `**/obj/`. **Đừng xóa nó.** Các Dockerfile dùng
@@ -416,9 +487,10 @@ build chết với `NETSDK1064: Package ... was not found`.
 - Identity: đăng ký / đăng nhập, JWT, API key, subscription, ngưỡng.
 - ~~Ingestion: Open-Meteo + WAQI client + simulated fallback.~~ **đã xong (Phase 1)** — đang
   publish `MeasurementRecorded` và Alert Worker đã nhận/xử lý end-to-end.
-- Environmental: lưu time-series + GET current/historical.
+- ~~Environmental: lưu time-series + GET current/historical.~~ **đã xong (Phase 1)** — Phase 2: retention, JWT, `activeAlerts`
+  (sau `AlertResolved`).
 - ~~Notification: template email, MailKit → MailHog, lưu lịch sử. Consume `AlertTriggered` +
   `CompositeAlertTriggered`.~~ **đã xong (Phase 1)** — Phase 2: nguồn subscription từ Identity, API đọc `notifications`
   cho Vue, (nếu thêm `AlertResolved` vào Contracts) mail hết cảnh báo.
-- Gateway: JWT validation + rate limit middleware.
+- Gateway: JWT validation + rate limit middleware. (Route `environmental` đã đổi sang `PathPattern "/api/v1/{**catch-all}"`.)
 - Frontend Vue 3 + Vite.
