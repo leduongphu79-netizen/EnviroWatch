@@ -110,7 +110,7 @@ hiện các con số dưới đây đang đồng nhất, giữ nguyên như vậ
 | `coverlet.collector` | **6.0.4** | cả 6 project test |
 | `Testcontainers.PostgreSql` | **4.0.0** | IntegrationTests |
 | `Testcontainers.RabbitMq` | **4.0.0** | IntegrationTests |
-| `Microsoft.AspNetCore.Mvc.Testing` | **10.0.0** | Environmental.Api.Tests (kéo `Microsoft.AspNetCore.TestHost` 10.0.0; thêm 2026-11-07 cho `WebApplicationFactory`) |
+| `Microsoft.AspNetCore.Mvc.Testing` | **10.0.0** | Environmental.Api.Tests, Identity.Api.Tests (kéo `Microsoft.AspNetCore.TestHost` 10.0.0; `WebApplicationFactory`) |
 
 ### Docker base image
 
@@ -172,6 +172,7 @@ src/
 tests/
   EnviroWatch.IntegrationTests/  # contract shape + đối chiếu chéo bảng luật Alert↔Notification + bảng của tools/
                                  # + bảng metric Environmental↔Alert/Ingestion (đơn vị, số lẻ, thứ tự)
+                                 # + Identity↔Alert (bảng luật) / ↔Notification (quy tắc email, che email)
 ```
 
 ## Port map (dev — host → container)
@@ -466,6 +467,70 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-ap
   - Hướng gió và `fires` đang là dữ liệu mô phỏng; dữ liệu thật cần metric/event mới trong Contracts (design §6.1 (ii)).
   - Gom bảng metric (đơn vị, số lẻ, thứ tự) của Alert/Ingestion/Environmental lên BuildingBlocks.
 
+## Identity Service (Phase 1 — đã xong)
+
+Thiết kế + quyết định đã chốt + kết quả: `docs/identity-api-design.md` (§18 quyết định, §19 kết quả Bước 2, §20 kết quả Bước 3).
+
+- **Project test: `EnviroWatch.Identity.Api.Tests`** — 294 test (unit thuần, `WebApplicationFactory` ở môi trường `Production`, BCrypt
+  thật, 22 test trong collection Postgres, tiến trình thật `EnviroWatch.Identity.Api.dll` cho CLI và khóa ký xấu). Cần
+  `docker compose up -d postgres`; database riêng `identity_test_<guid>` (có sẵn `"SchemaMarkers"`), DROP khi xong; **không** chạm
+  `identity_db` hay RabbitMQ. `IntegrationTests` có thêm `IdentityCrossCheckTests` (57 ca: bảng luật ↔ Alert, quy tắc email ↔
+  `NotificationOptionsValidator.IsValidEmail`, `EmailMask` ↔ Notification). Thử đột biến: Tầng 1 34/35 đỏ (sống: M10 — danh sách
+  placeholder chính xác, lớp phòng thủ dư, đã chấp nhận là đột biến tương đương, có chú thích trong `JwtOptions.cs`), Tầng 2 18/18 đỏ.
+- **Cấu trúc:** `Domain/` thuần (`Accounts/` email / mật khẩu / tên / throttle / `AccountService`; `Security/` hasher, token issuer,
+  refresh token, `EmailMask`; `Subscriptions/`; `Rules/AlertRuleCatalog` — bản sao thứ ba của 11 luật; `ApiKeys/`; `Admin/`; `InMemory/`;
+  `Stores.cs`), `Data/` (Npgsql trực tiếp, `IdentityDbBootstrapper`, `AdminCli`), `Messaging/` (trống ở Phase 1), `Hosting/` (endpoint,
+  ProblemDetails, DTO, `Security/` BCrypt + JWT, `SchemaBootstrapService`, `MaintenanceService`, `NoStore`).
+- **Bảng** (`IdentityDbBootstrapper`, `CREATE TABLE IF NOT EXISTS` vì `identity_db` đã có `SchemaMarkers`): `users` (email chuẩn hóa chữ
+  thường + `UNIQUE` + `CHECK`), `subscriptions` (`UNIQUE(user_id, region_id)`, `rule_ids uuid[]` NULL = mọi luật — khớp Notification),
+  `refresh_tokens` (chỉ SHA-256), `login_throttle` (khóa = SHA-256 email, kể cả email không tồn tại), `api_keys` (chỉ SHA-256 secret).
+  ⚠️ **Bài học `{read}`:** `ExecuteSqlRawAsync` coi dấu ngoặc nhọn là chỗ giữ tham số — literal mảng `'{read}'` (kể cả trong chú thích SQL)
+  làm bootstrapper ném `FormatException` và service chết lúc khởi động. Dùng `ARRAY['read']`. Test Postgres đã bắt được lỗi này.
+- **Endpoint** (dưới `/api/v1`; qua Gateway: `/api/identity/<...>`, route dùng `PathPattern "/api/v1/{**catch-all}"`):
+  `auth/register|login|refresh|logout` (ẩn danh), `me` (GET/PATCH), `me/password`, `me/subscriptions[/{region}]`, `me/api-keys[/{id}]`
+  (developer/admin), `alert-rules` (ẩn danh), `admin/users`, `admin/users/{id}/disable|enable|role` (admin, vai trò lấy từ DB).
+  Lỗi ProblemDetails, `detail` viết sẵn. Phản hồi có token / API key: `Cache-Control: no-store` + `Pragma: no-cache`.
+- **JWT:** HS256 (chỉ chấp nhận HS256, có `kid`), access token 15 phút, `ClockSkew` 30 s, claims `sub/role/tv/jti/iss/aud/iat/nbf/exp`
+  (không email). Kiểm hạn bằng `LifetimeValidator` dùng `TimeProvider` của host (IdentityModel 8.0.1 không dùng `TimeProvider`).
+  Mỗi request của Identity nạp user từ DB: `active` + `tv == token_version`. `token_version` tăng khi đổi mật khẩu, đổi vai trò, vô hiệu
+  hóa, **và khi phát hiện dùng lại refresh token** (thu hồi cả họ + access token chết ngay). Refresh token: xoay vòng, hạn trượt 7 ngày /
+  tuyệt đối 30 ngày.
+- **Cấu hình — chỉ TÊN, giá trị thật chỉ trong `.env` của chủ dự án:**
+
+  | `.env` | Ánh xạ | Ghi chú |
+  |---|---|---|
+  | **`JWT_SIGNING_KEY`** (bí mật) | `Jwt__SigningKey` | Base64 của ≥ 32 byte ngẫu nhiên. Sinh: `openssl rand -base64 48` hoặc PowerShell `[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))` |
+  | `JWT_ISSUER` / `JWT_AUDIENCE` | `Jwt__Issuer` / `Jwt__Audience` | |
+  | — | `Jwt:AccessTokenLifetime`, `Jwt:ClockSkew` | `appsettings.json` |
+  | — | `Identity:Password:WorkFactor`, `Identity:RefreshToken:*`, `Identity:LoginThrottle:*`, `Identity:Subscriptions:MaxPerUser`, `Identity:ApiKeys:MaxActivePerUser`, `Identity:Maintenance:Interval` | `appsettings.json` |
+
+  Khóa rỗng / placeholder / không phải base64 / < 32 byte / quá ít giá trị byte khác nhau → service **từ chối khởi động**: đúng một dòng
+  log `FTL` nêu tên khóa + lý do (không bao giờ giá trị), thoát mã 1. Compose dùng `${JWT_SIGNING_KEY:-}` (không `:?`, để thiếu khóa
+  không làm hỏng cả compose).
+- **Admin đầu tiên (CLI, không cần khóa JWT, chỉ cần DB):** người đó tự đăng ký qua API, rồi
+  `docker compose run --rm --no-deps identity-api --grant-admin <email>` (gỡ: `--revoke-admin <email>`). Thoát 0 / 2 (usage) / 3 (không có
+  tài khoản) / 1 (lỗi DB); output chỉ có email đã che. Admin **không** cấp `admin` qua API, không tự sửa mình, không sửa admin khác.
+- **Mật khẩu:** NIST SP 800-63B-4 — 15..128 ký tự (đếm theo `Rune`, **không** giới hạn byte), NFC, cấm ký tự điều khiển, chặn danh sách
+  nhỏ mật khẩu phổ biến / lặp / trùng email. **BCrypt Enhanced** (`EnhancedHashPassword` / `EnhancedVerify`, tiền băm SHA-384) work factor
+  12 ≈ 231–239 ms mỗi lần băm trên máy dev (đo 2 lần). Hash trông như BCrypt thuần nhưng **chỉ** `EnhancedVerify` kiểm được.
+- **Đăng nhập:** sai email / sai mật khẩu / rác → cùng 401, đúng một phép băm (hash giả khi không có user). Throttle theo email (kể cả
+  email không tồn tại): 5 lần sai → khóa 1 phút, gấp đôi tới 15 phút, 429 + `Retry-After`, mật khẩu đúng trong lúc khóa vẫn 429.
+  Giới hạn đồng thời cho endpoint băm: 4 chạy + 16 chờ, quá thì 429 (không phải 503). Theo IP: Phase 3 ở Gateway.
+- **Đã gỡ `Microsoft.EntityFrameworkCore.Design`** (Identity.Api, Environmental.Api) — xem mục Notification / TODO Pkcs.
+- **Đã chạy end-to-end** (Bước 3, 2026-11-07/08):
+  - 3a: khóa xấu (rỗng / placeholder cũ / 16 byte) → thoát mã 1 (trước sửa là 139), giá trị khóa 0 lần trong log; bootstrapper trên
+    `identity_db` có `SchemaMarkers` tạo đủ 5 bảng, restart 2 lần ổn; smoke 43/43 trực tiếp 5001 và qua Gateway; rò rỉ log 0;
+    `--grant-admin` chạy với khóa rỗng.
+  - 3b: hạn token thật (`Jwt__AccessTokenLifetime=00:01:00` qua `-e`): 401 lúc +90,2 s (60 s + skew); `token_version` thu hồi ngay; IDOR →
+    404 thân giống ca không tồn tại (trực tiếp + Gateway); API key: secret 0 lần trong DB và log, chỉ SHA-256; sống qua restart (refresh,
+    throttle, token đã thu hồi); 40 đăng nhập song song → 20×200 + 20×429; rò rỉ log 0 (JWT key, mật khẩu, token, API key, email, hash).
+  - Sau 3b: dùng lại refresh token → access token đang giữ 401 ngay (kiểm trong container).
+  - Dữ liệu thử chỉ `@test.invalid`, dọn bằng `DELETE` có điều kiện; `alert_db` / `environmental_db` / `notification_db` không đổi.
+- **TODO:**
+  - Phase 2: event đồng bộ subscription sang Notification (`UserSubscriptionsSnapshot` + `Version`, design §9) — **thay đổi Contracts, phải
+    báo cả nhóm trước**; xác minh email (design §10) trước khi nối; chuyển code kiểm JWT lên `EnviroWatch.Common`.
+  - Phase 3: Gateway kiểm JWT + rate limit theo IP + endpoint introspect API key (phương án (i), design §2.2).
+
 ## Giới hạn đã biết
 
 - **Alert chưa chặn số đo có timestamp tương lai** (Environmental chặn quá now + 5 phút); Ingestion luôn dùng thời điểm poll nên chỉ
@@ -475,6 +540,18 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-ap
   dồn khi bật lại — đúng thiết kế, nhưng phải tính tới khi kiểm chứng một service riêng lẻ.
 - Các service dùng Npgsql in `Cannot load library libgssapi_krb5.so.2` lúc kết nối lần đầu (image không có GSSAPI) — vô hại, kết nối vẫn chạy.
 - `docker compose up` tạo lại container `postgres` mỗi lần (dữ liệu trong volume vẫn còn) — chưa tìm nguyên nhân.
+- **Identity — HS256 dùng khóa chung:** mọi nơi kiểm token (Identity, rồi Gateway / Environmental khi bật) đều giữ khóa có thể **phát hành**
+  token. Hướng nâng cấp: RS256.
+- **Identity — introspect API key chưa kiểm trong container:** `VerifyAsync` chỉ kiểm bằng test đơn vị và test Postgres, chưa kiểm trong
+  container (chưa có endpoint; làm ở Phase 3 cùng Gateway). API key cấp ra hiện chưa dùng được ở đâu.
+- **Identity — access token sống tối đa 15 phút sau logout:** đánh đổi có chủ đích (logout một thiết bị không đăng xuất thiết bị khác);
+  Gateway / Environmental (khi bật JWT) không có DB của Identity nên token của người bị vô hiệu hóa cũng còn dùng được ở đó tối đa 15 phút.
+- **Identity — thời gian phản hồi email lạ / sai mật khẩu chỉ đo cục bộ ở client** (40 mẫu mỗi nhóm, localhost, một máy, chỉ cổng 5001:
+  trung vị 257 / 254 ms, p95 287 / 275 ms) — số đo thực nghiệm, không phải chứng minh. Log của container tạm ở ca hạn token 1 phút (3b)
+  bị xóa theo `--rm` nên không được đếm rò rỉ.
+- **Identity — chưa có event đồng bộ subscription sang Notification** (Phase 2, cần thêm vào Contracts, phải báo cả nhóm): đặt subscription ở
+  Identity chưa làm Notification gửi mail; Notification vẫn dùng 3 người seed. Chưa có xác minh email; đăng ký trùng trả 409 (dò được
+  email đã đăng ký).
 
 ## Lưu ý khi build Docker
 
@@ -486,7 +563,8 @@ build chết với `NETSDK1064: Package ... was not found`.
 ## Giai đoạn kế tiếp
 
 - ~~Alert: luật đơn + composite, publish 2 event tương ứng.~~ **đã xong (Phase 1)**
-- Identity: đăng ký / đăng nhập, JWT, API key, subscription, ngưỡng.
+- ~~Identity: đăng ký / đăng nhập, JWT, API key, subscription, ngưỡng.~~ **đã xong (Phase 1)** — Phase 2: event subscription sang
+  Notification (đổi Contracts, báo nhóm), xác minh email; Phase 3: introspect API key ở Gateway.
 - ~~Ingestion: Open-Meteo + WAQI client + simulated fallback.~~ **đã xong (Phase 1)** — đang
   publish `MeasurementRecorded` và Alert Worker đã nhận/xử lý end-to-end.
 - ~~Environmental: lưu time-series + GET current/historical.~~ **đã xong (Phase 1)** — Phase 2: retention, JWT, `activeAlerts`
@@ -494,5 +572,6 @@ build chết với `NETSDK1064: Package ... was not found`.
 - ~~Notification: template email, MailKit → MailHog, lưu lịch sử. Consume `AlertTriggered` +
   `CompositeAlertTriggered`.~~ **đã xong (Phase 1)** — Phase 2: nguồn subscription từ Identity, API đọc `notifications`
   cho Vue, (nếu thêm `AlertResolved` vào Contracts) mail hết cảnh báo.
-- Gateway: JWT validation + rate limit middleware. (Route `environmental` đã đổi sang `PathPattern "/api/v1/{**catch-all}"`.)
+- Gateway: JWT validation + rate limit middleware + introspect API key. (Route `environmental` và `identity` đã đổi sang
+  `PathPattern "/api/v1/{**catch-all}"`.)
 - Frontend Vue 3 + Vite.
