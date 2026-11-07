@@ -69,6 +69,8 @@ public static class JwtSigningKeyRules
 
     // So khớp chính xác các giá trị mẫu đã từng có trong .env.example. Placeholder cũ dài 39 ký tự: nếu chỉ kiểm
     // "≥ 32 ký tự" thì nó lọt qua.
+    // LỚP PHÒNG THỦ DƯ (có chủ đích): mọi giá trị ở đây đều đã bị PlaceholderWords chặn, nên bỏ danh sách này không làm test nào đỏ —
+    // đột biến tương đương M10 ở design §19, chủ dự án chấp nhận. Giữ lại để nếu ai nới PlaceholderWords thì hai mẫu này vẫn bị chặn.
     private static readonly string[] KnownPlaceholders =
     [
         "REPLACE_WITH_BASE64_OF_48_RANDOM_BYTES",
