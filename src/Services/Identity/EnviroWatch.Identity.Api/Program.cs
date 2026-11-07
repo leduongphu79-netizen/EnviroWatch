@@ -1,9 +1,30 @@
+using System.Threading.RateLimiting;
 using EnviroWatch.Common.Health;
 using EnviroWatch.Common.Logging;
 using EnviroWatch.Common.Middleware;
+using EnviroWatch.Identity.Api;
 using EnviroWatch.Identity.Api.Data;
+using EnviroWatch.Identity.Api.Domain;
+using EnviroWatch.Identity.Api.Domain.Accounts;
+using EnviroWatch.Identity.Api.Domain.Admin;
+using EnviroWatch.Identity.Api.Domain.Security;
+using EnviroWatch.Identity.Api.Domain.Subscriptions;
+using EnviroWatch.Identity.Api.Hosting;
+using EnviroWatch.Identity.Api.Hosting.Security;
 using MassTransit;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Npgsql;
+
+// --grant-admin / --revoke-admin <email>: chạy TRƯỚC web host, chỉ cần chuỗi kết nối — không đăng ký, không đọc Jwt:SigningKey
+// (design §7.2, yêu cầu bổ sung §18).
+if (AdminCli.TryParse(args, out var adminCommand))
+{
+    Environment.ExitCode = await AdminCli.RunAsync(adminCommand!, AdminCli.LoadConfiguration(), Console.Out, TimeProvider.System, CancellationToken.None);
+    return;
+}
 
 var builder = WebApplication.CreateBuilder(args);
 builder.UseEnviroWatchSerilog();
@@ -11,8 +32,61 @@ builder.UseEnviroWatchSerilog();
 var connectionString = builder.Configuration.GetConnectionString("Default")
     ?? "Host=localhost;Port=5432;Database=identity_db;Username=postgres;Password=postgres";
 
+// EF chỉ còn để bootstrapper giữ bảng Phase 0; mọi truy vấn đi qua Npgsql trực tiếp (design §3.3).
 builder.Services.AddDbContext<IdentityDbContext>(opt => opt.UseNpgsql(connectionString));
+builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+builder.Services.AddSingleton(TimeProvider.System);
 
+// ---- cấu hình (fail fast lúc khởi động: khóa ký rỗng / placeholder / ngắn thì service không chạy) ----
+builder.Services.AddOptions<IdentityServiceOptions>().Bind(builder.Configuration.GetSection(IdentityServiceOptions.SectionName)).ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<IdentityServiceOptions>, IdentityServiceOptionsValidator>();
+builder.Services.AddOptions<JwtOptions>().Bind(builder.Configuration.GetSection(JwtOptions.SectionName)).ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<JwtOptions>, JwtOptionsValidator>();
+
+// ---- lưu trữ ----
+builder.Services.AddSingleton<IUserStore, PostgresUserStore>();
+builder.Services.AddSingleton<IRefreshTokenStore, PostgresRefreshTokenStore>();
+builder.Services.AddSingleton<ILoginThrottleStore, PostgresLoginThrottleStore>();
+builder.Services.AddSingleton<ISubscriptionStore, PostgresSubscriptionStore>();
+
+// ---- bảo mật ----
+builder.Services.AddSingleton<IPasswordHasher, BCryptPasswordHasher>();
+builder.Services.AddSingleton(sp => JwtSigningKey.From(sp.GetRequiredService<IOptions<JwtOptions>>()));
+builder.Services.AddSingleton<ITokenIssuer, JwtTokenIssuer>();
+builder.Services.AddSingleton<ISecretGenerator, RandomSecretGenerator>();
+
+// ---- lõi ----
+builder.Services.AddSingleton<AccountService>();
+builder.Services.AddSingleton<SubscriptionService>();
+builder.Services.AddSingleton<AdminService>();
+
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
+builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+    .Configure<IOptions<JwtOptions>, JwtSigningKey, TimeProvider>((o, jwt, key, time) => JwtSetup.Configure(o, jwt.Value, key, time));
+
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy(IdentityPolicies.User, p => p.RequireAuthenticatedUser())
+    .AddPolicy(IdentityPolicies.Developer, p => p.RequireAuthenticatedUser().RequireRole(Roles.Developer, Roles.Admin))
+    .AddPolicy(IdentityPolicies.Admin, p => p.RequireAuthenticatedUser().RequireRole(Roles.Admin));
+
+// BCrypt cost 12 là mục tiêu DoS CPU: tối đa 4 phép băm cùng lúc, 16 chờ, còn lại 429 (design §5.3). Theo IP: Phase 3 ở Gateway.
+builder.Services.AddRateLimiter(o =>
+{
+    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    o.AddConcurrencyLimiter(IdentityPolicies.PasswordHashing, c =>
+    {
+        c.PermitLimit = 4;
+        c.QueueLimit = 16;
+        c.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+    });
+    o.OnRejected = (ctx, _) => new ValueTask(ProblemResults.For(IdentityError.TooManyAttempts, ctx.HttpContext).ExecuteAsync(ctx.HttpContext));
+});
+
+// Đăng ký TRƯỚC AddMassTransit: hosted service start theo thứ tự đăng ký.
+builder.Services.AddHostedService<SchemaBootstrapService>();
+builder.Services.AddHostedService<MaintenanceService>();
+
+// Phase 1: bus không consumer, không publish — giữ để Phase 2 (event subscription, design §9) không phải đổi compose.
 builder.Services.AddMassTransit(x =>
 {
     x.UsingRabbitMq((ctx, cfg) =>
@@ -34,13 +108,18 @@ var app = builder.Build();
 app.UseEnviroWatchExceptionHandler();
 app.MapEnviroWatchHealth();
 
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseRateLimiter();
+
 app.MapGet("/", () => Results.Ok(new { service = "identity", status = "alive" }));
 
-using (var scope = app.Services.CreateScope())
-{
-    var db = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
-    await db.Database.EnsureCreatedAsync();
-}
+// /health nằm ngoài group nên vẫn ẩn danh.
+var v1 = app.MapGroup("/api/v1");
+v1.MapAuthEndpoints();
+v1.MapRuleEndpoints();
+v1.MapGroup("/me").RequireAuthorization(IdentityPolicies.User).MapMeEndpoints();
+v1.MapGroup("/admin").RequireAuthorization(IdentityPolicies.Admin).MapAdminEndpoints();
 
 app.Run();
 

@@ -56,6 +56,10 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
       ConnectionStrings__Default: Host=postgres;Port=5432;Database=identity_db;Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}
+      # Khoa ky JWT (bi mat, chi trong .env). Thieu -> rong -> Identity tu choi khoi dong (khong dung :? vi se lam hong ca compose).
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:-}
+      Jwt__Issuer: ${JWT_ISSUER:-envirowatch}
+      Jwt__Audience: ${JWT_AUDIENCE:-envirowatch-clients}
       RabbitMq__Host: rabbitmq
       RabbitMq__Username: ${RABBITMQ_USER:-guest}
       RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
