@@ -153,6 +153,23 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
+      # Cung khoa ky voi identity-api (Gateway chi KIEM token). Thieu -> rong -> Gateway tu choi khoi dong (ma 1).
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:-}
+      Jwt__Issuer: ${JWT_ISSUER:-envirowatch}
+      Jwt__Audience: ${JWT_AUDIENCE:-envirowatch-clients}
+      # Origin cua Vue dev (Vite). Production: dat origin that; khong bao gio "*".
+      Gateway__Cors__AllowedOrigins__0: ${GATEWAY_CORS_ORIGIN:-http://localhost:5173}
+      # Dev giu "*"; production liet ke host (vi du api.example.org).
+      AllowedHosts: ${GATEWAY_ALLOWED_HOSTS:-*}
+      # Han muc (request / phut). Mac dinh theo docs/gateway-design.md §14; doi tam khi test bang bien moi truong cua shell.
+      Gateway__RateLimiting__Flood: ${GATEWAY_RATE_FLOOD:-1500}
+      Gateway__RateLimiting__AuthStrict: ${GATEWAY_RATE_AUTH_STRICT:-20}
+      Gateway__RateLimiting__AuthToken: ${GATEWAY_RATE_AUTH_TOKEN:-30}
+      Gateway__RateLimiting__DataAnonymous: ${GATEWAY_RATE_DATA_ANONYMOUS:-240}
+      Gateway__RateLimiting__DataUser: ${GATEWAY_RATE_DATA_USER:-600}
+      Gateway__RateLimiting__DataDeveloper: ${GATEWAY_RATE_DATA_DEVELOPER:-1200}
+      Gateway__RateLimiting__Account: ${GATEWAY_RATE_ACCOUNT:-120}
+      Gateway__RateLimiting__Introspect: ${GATEWAY_RATE_INTROSPECT:-20}
     ports:
       - "${GATEWAY_PORT:-5000}:8080"
     depends_on:

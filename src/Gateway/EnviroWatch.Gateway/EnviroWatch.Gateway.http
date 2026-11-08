@@ -1,6 +1,22 @@
-@EnviroWatch.Gateway_HostAddress = http://localhost:5164
+# Request mau qua Gateway (khong chua bi mat). Dan token cua chinh ban vao bien @token khi can.
+@gateway = http://localhost:5000
+@token = PASTE_ACCESS_TOKEN_HERE
 
-GET {{EnviroWatch.Gateway_HostAddress}}/weatherforecast/
-Accept: application/json
+GET {{gateway}}/health
 
 ###
+GET {{gateway}}/api/environmental/regions
+
+###
+GET {{gateway}}/api/environmental/regions/hanoi/history?metric=pm25&hours=24
+
+###
+GET {{gateway}}/api/identity/alert-rules
+
+###
+GET {{gateway}}/api/identity/me
+Authorization: Bearer {{token}}
+
+###
+# Duong khong khai bao -> 404 (allowlist)
+GET {{gateway}}/api/identity/internal/api-keys/introspect

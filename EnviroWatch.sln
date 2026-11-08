@@ -51,6 +51,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EnviroWatch.IntegrationTests", "tests\EnviroWatch.IntegrationTests\EnviroWatch.IntegrationTests.csproj", "{F8B1E600-9774-4C61-A628-2744BA64CAD7}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EnviroWatch.Gateway.Tests", "src\Gateway\EnviroWatch.Gateway.Tests\EnviroWatch.Gateway.Tests.csproj", "{6D23493E-4A93-48F2-A4D0-552E1E1E8226}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -229,6 +231,18 @@ Global
 		{F8B1E600-9774-4C61-A628-2744BA64CAD7}.Release|x64.Build.0 = Release|Any CPU
 		{F8B1E600-9774-4C61-A628-2744BA64CAD7}.Release|x86.ActiveCfg = Release|Any CPU
 		{F8B1E600-9774-4C61-A628-2744BA64CAD7}.Release|x86.Build.0 = Release|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Debug|x64.Build.0 = Debug|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Debug|x86.Build.0 = Debug|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Release|x64.ActiveCfg = Release|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Release|x64.Build.0 = Release|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Release|x86.ActiveCfg = Release|Any CPU
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -256,5 +270,6 @@ Global
 		{CEE28CD7-A12B-444E-9AA9-D424F3CE744E} = {C5FBE174-8E0F-F5A3-B929-8BD0C55C0A32}
 		{785A7BB2-9F45-48BB-9E96-162DF4CE2723} = {C5FBE174-8E0F-F5A3-B929-8BD0C55C0A32}
 		{F8B1E600-9774-4C61-A628-2744BA64CAD7} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{6D23493E-4A93-48F2-A4D0-552E1E1E8226} = {6306A8FB-679E-111F-6585-8F70E0EE6013}
 	EndGlobalSection
 EndGlobal
