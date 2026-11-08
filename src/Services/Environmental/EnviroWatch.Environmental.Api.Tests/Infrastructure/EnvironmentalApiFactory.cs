@@ -1,3 +1,4 @@
+using EnviroWatch.Environmental.Api.Data;
 using EnviroWatch.Environmental.Api.Domain;
 using EnviroWatch.Environmental.Api.Domain.InMemory;
 using EnviroWatch.Environmental.Api.Hosting;
@@ -5,8 +6,10 @@ using MassTransit;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Npgsql;
 
 namespace EnviroWatch.Environmental.Api.Tests.Infrastructure;
 
@@ -16,6 +19,8 @@ namespace EnviroWatch.Environmental.Api.Tests.Infrastructure;
 /// </summary>
 public sealed class EnvironmentalApiFactory : WebApplicationFactory<Program>
 {
+    public const string UnreachableDatabase = "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=1";
+
     public EnvironmentalApiFactory(IReadingStore? store = null, TimeProvider? time = null)
     {
         Store = store ?? new InMemoryReadingStore();
@@ -38,6 +43,11 @@ public sealed class EnvironmentalApiFactory : WebApplicationFactory<Program>
 
             var bootstrap = services.Single(d => d.ImplementationType == typeof(SchemaBootstrapService));
             services.Remove(bootstrap);
+
+            // Đích không tồn tại thay cho chuỗi kết nối của appsettings.json: test không có đường nào chạm environmental_db.
+            services.RemoveAll<NpgsqlDataSource>();
+            services.AddSingleton(_ => NpgsqlDataSource.Create(UnreachableDatabase));
+            services.AddDbContext<EnvironmentalDbContext>(o => o.UseNpgsql(UnreachableDatabase));
 
             // Thay transport RabbitMQ bằng in-memory (theo hướng dẫn testing của MassTransit 8).
             services.AddMassTransitTestHarness();
