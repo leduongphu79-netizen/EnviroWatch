@@ -135,6 +135,12 @@ services:
     container_name: envirowatch-notification-worker
     environment:
       DOTNET_ENVIRONMENT: Production
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      # Cung khoa ky voi identity-api / gateway (Notification chi KIEM token). Rong -> API doc thong bao tat, duong gui email van chay.
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:-}
+      Jwt__Issuer: ${JWT_ISSUER:-envirowatch}
+      Jwt__Audience: ${JWT_AUDIENCE:-envirowatch-clients}
       ConnectionStrings__Default: Host=postgres;Port=5432;Database=notification_db;Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}
       RabbitMq__Host: rabbitmq
       RabbitMq__Username: ${RABBITMQ_USER:-guest}
@@ -146,6 +152,8 @@ services:
       Notification__Seed__Enabled: ${NOTIFICATION_SEED_ENABLED:-false}
       # "*" chi hop le khi Smtp__Host la mailhog / localhost; SMTP that phai liet ke domain, neu khong service tu choi khoi dong.
       Notification__Recipients__AllowedDomains: ${NOTIFICATION_ALLOWED_EMAIL_DOMAINS:-*}
+    ports:
+      - "${NOTIFICATION_API_PORT:-5003}:8080"
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
@@ -184,6 +192,7 @@ services:
     depends_on:
       identity-api: { condition: service_started }
       environmental-api: { condition: service_started }
+      notification-worker: { condition: service_started }
     networks: [envirowatch]
 
 volumes:
