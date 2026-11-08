@@ -1,0 +1,711 @@
+# EnviroWatch — Thiết kế Frontend Vue 3 + Vite
+
+Ngày viết: 2026-11-09. Trạng thái: **Bước 1, chờ duyệt.** Chưa có mã ứng dụng, chưa cài package nào, chưa tạo thư mục `frontend/`.
+Nguồn sự thật về API: `docs/frontend-handoff.md`; tài liệu này không lặp lại hợp đồng API, chỉ dẫn chiếu theo số route (R1–R25) và số mục.
+
+| Nhãn | Nghĩa |
+|---|---|
+| **[đo]** | Đo hoặc tra thật ngày 2026-11-09 (máy dev, npm registry, Docker Hub, trang chính sách OSM) |
+| **[handoff]** | Đã kiểm thật khi viết handoff (2026-11-08) |
+| **[theo tài liệu]** | Chỉ đọc từ tài liệu / mã, chưa chạy |
+| **[chưa kiểm]** | Suy luận hoặc trí nhớ; phải xác nhận ở Bước 2 / 3 |
+
+---
+
+## 0. Kết quả Bước 0
+
+### 0.1 Máy dev **[đo]**
+
+| Hạng mục | Giá trị | Ghi chú |
+|---|---|---|
+| Node / npm | **24.16.0** / **11.13.0** | Đủ cho mọi package đề xuất (jsdom 30 đòi `^24.15` trở lên) |
+| Ổ C còn trống | **6,3 GB** | Sàn 5 GB (quy tắc 11) ⇒ **chỉ còn 1,3 GB để dùng** (xem §7.4) |
+| Trình duyệt có sẵn | Edge 156 / 157, Chrome 156 | Dùng cho e2e, khỏi tải trình duyệt của Playwright (§2.5) |
+| Trình duyệt Playwright | Chưa có | Không cài (quy tắc 1, 3) |
+| Image `node`, `nginx` | Chưa có trên máy | Phải kéo ở Bước 3a |
+
+### 0.2 Đề bài / proposal
+
+**Không có trong repo.** Không tìm thấy file đề bài, template môn hay proposal (`docs/` chỉ có 4 file `.docx` tự viết). Yêu cầu dưới đây lấy **gián tiếp** từ:
+`docs/EnviroWatch_02_Hien_trang_va_con_thieu.docx` (§1.1 trải nghiệm người dùng, §3.4 danh sách màn hình), `docs/identity-api-design.md` §1.1 và §2.3 (các chỗ trích proposal), `docs/gateway-design.md`.
+Tài liệu `.docx` số 02 lập ngày 05/11, trước khi các service xong, nên một phần đã cũ. Xem câu hỏi Q1.
+
+### 0.3 Đã đọc
+
+`CLAUDE.md`, `docs/frontend-handoff.md` (toàn bộ), `prototype/` (`public/index.html`, `public/map.html`, `README.md`, đầu `metrics.js` và `alerts.js`), bốn file `.docx` (tìm theo từ khóa, đọc kỹ số 02).
+`docs/gateway-design.md`, `docs/identity-api-design.md`, `docs/notification-api-design.md`: **chỉ đọc các phần liên quan frontend** (CORS, token, refresh, ngân sách thăm dò, N4, các dòng nhắc tới Vue / proposal), không đọc từng dòng.
+
+### 0.4 Tái dùng từ prototype
+
+Prototype là **tài liệu tham khảo về giao diện**, không phải mã để chép (quy tắc 10).
+
+| Tái dùng | Nguồn | Cách dùng |
+|---|---|---|
+| Bộ biến màu giao diện (`--ink`, `--muted`, `--line`, `--bg`, `#1f3864` cho header) | `index.html:9-10` | `styles/tokens.css` |
+| Bố cục thẻ metric: viền trái theo màu mức, giá trị to, đơn vị nhỏ, nhãn mức, nguồn | `index.html:25-33, 98-107` | `MetricCard.vue`, lấy dữ liệu từ R3 |
+| Nhóm thẻ theo `groups` (air / weather / noise) | `index.html:127-130` | R2 đã trả `groups` |
+| Bố cục bản đồ: thanh bên xếp hạng + bản đồ; lưới `300px 1fr`, gập ở 820px | `map.html:21-22` | `MapView.vue` |
+| Cấu hình Leaflet: tâm `[15.5, 108]`, zoom 4, `maxZoom` 12, `worldCopyJump`, ghi công OSM | `map.html:112-119` | `RegionMap.vue` (đổi URL tile, §6.5) |
+| Ba lớp bật / tắt: trạm AQI, điểm cháy, hướng gió | `map.html:133-165` | Dùng lại ý tưởng, viết lại bằng nút thật có `aria-pressed` |
+| Mũi tên gió: xoay `+180°` vì hướng khí tượng là hướng gió **đến từ** | `map.html:219-226` | Giữ công thức, có nhãn "simulated" |
+| Xếp hạng: lọc `aqi != null`, sắp giảm dần | `map.html:194-195` | `RankingList.vue` |
+| Ý tưởng `spark()` | `index.html:91-96` | Không dùng (§1.3) |
+
+**Không tái dùng, có lý do:**
+
+| Mục | Lý do |
+|---|---|
+| Mọi template `innerHTML` / `L.divIcon({html: '...'})` ghép chuỗi từ dữ liệu server (`renderCard`, `popupHtml`, `renderRanking`) | Vi phạm §6.2; chuỗi `style="..."` còn bị CSP chặn |
+| `BANDS` / `band()` tự tính màu AQI; bảng màu của `map.html` (khác `index.html`) | Server đã trả `category` và `bands` (R2, R3, R5). Client không tự phân loại, để không lệch khỏi `MetricDefinitions` |
+| `regions.js`, `alerts.js`, `metrics.js` (dữ liệu và logic) | Đã chuyển sang `RegionCatalog`, `AlertRuleCatalog`, `MetricDefinitions`; client lấy qua R1, R11, R2 |
+| `setInterval` 3 s / 5 s | Quá dày so với chu kỳ Ingestion 15 phút và hạn mức (§3.7) |
+| Nút kịch bản demo, bảng nguồn dữ liệu, cảnh báo đang hoạt động, nguồn thay thế | Backend không có API (§0.5) |
+| Cờ emoji (`FLAGS`) | Windows không có phông cờ emoji nên hiện chữ `VN`, `TH` **[chưa kiểm trên máy này]**; hiện tên quốc gia bằng chữ |
+
+### 0.5 Prototype có mà backend không có API
+
+| Chức năng | Tình trạng backend | Đề xuất |
+|---|---|---|
+| Cảnh báo **đang hoạt động** theo vùng | Không có route; R5 `activeAlerts` luôn `null` (chờ `AlertResolved`) | Không làm. Hộp thông báo là nơi xem cảnh báo của chính người dùng. Hiện "—" khi `null`, không hiện 0 |
+| Nhật ký raised / resolved theo vùng | Nằm trong `alert_db`, không có route | Không làm |
+| Bảng nguồn dữ liệu (nguồn nào lỗi) | Không có route. R3 chỉ có `source` từng metric | Chỉ hiện `source` trên thẻ |
+| So sánh nguồn thay thế | Contract chỉ mang một giá trị mỗi metric | Không làm |
+| Kịch bản demo | Không có route | Thay bằng `tools/publish-event.mjs` khi trình diễn |
+
+Docx 02 §3.4 liệt kê "Danh sách cảnh báo" và "Bảng nguồn dữ liệu" là màn hình cần chuyển. Muốn có phải thêm mã backend, tức ngoài phạm vi việc này (Q1).
+
+---
+
+## 1. Phạm vi
+
+### 1.1 Màn hình
+
+| # | Màn hình | Route Vue | Đăng nhập | API | Mức | Căn cứ |
+|---|---|---|---|---|---|---|
+| S1 | Bản đồ + xếp hạng 28 vùng; lớp điểm cháy và hướng gió | `/` | Không | R5, R6, R2 | **Bắt buộc** | Docx 02 §1.1, §3.4 |
+| S2 | Chi tiết vùng: 13 metric hiện tại + biểu đồ lịch sử | `/regions/:slug` | Không | R3, R4, R2 | **Bắt buộc** | Docx 02 §1.1 |
+| S3 | Đăng nhập, đăng ký | `/login`, `/register` | Không | R7, R8 | **Bắt buộc** | Docx 02 §1.1 |
+| S4 | Đăng ký nhận cảnh báo | `/subscriptions` | Có | R1, R11, R14, R15 | **Bắt buộc** | Docx 02 §1.1 |
+| S5 | Hộp thông báo, huy hiệu chưa đọc ở header | `/notifications` | Có | R22–R25 | **Bắt buộc** | Docx 02 §1.1 |
+| S6 | Tài khoản: hồ sơ, đổi mật khẩu, đăng xuất | `/account` | Có | R12, R13, R10 | **Bắt buộc** | Identity §2.1 |
+| S7 | API key cho developer (mục trong `/account`) | `/account#api-keys` | `developer`, `admin` | R16, R17 | **Nên** | Proposal qua Identity §1.1 |
+| S8 | Quản trị người dùng | `/admin/users` | `admin` | R18–R21 | **Nên, làm cuối** (Q7) | Proposal qua Identity §1.1 |
+| S9 | 404, trang lỗi, phiên đã kết thúc | `*` | Không | — | **Bắt buộc** | |
+
+S1 đồng thời là phương án thay thế bản đồ cho người dùng bàn phím / trình đọc màn hình: danh sách xếp hạng là bảng đầy đủ 28 vùng có liên kết (§3.6).
+
+### 1.2 Để sau hoặc không làm
+
+| Mục | Quyết định | Lý do |
+|---|---|---|
+| Các mục ở §0.5 | Không làm | Không có API |
+| Admin quản lý vùng, nguồn, ngưỡng mặc định | Không làm | Identity §1.1: bảng đông cứng |
+| Thống kê sử dụng API key | Không làm | Không có mã nào cập nhật `last_used_at` **[đo: tìm trong Identity]**; chưa có đếm ở Gateway |
+| Tải CSV, xóa tài khoản | Không làm | Identity §2.3 Tầng 3, chưa có route |
+| Liên kết hủy đăng ký trong mail, xác minh email | Ngoài phạm vi | Cần backend |
+| Push (WebSocket / SSE), PWA, chế độ tối | Để sau | Backend không có push; chế độ tối phải kiểm lại tương phản |
+
+### 1.3 Lệch so với prototype
+
+Thẻ metric **không có sparkline 24 giờ**. R4 chỉ trả một metric mỗi lần, nên 13 sparkline là 13 yêu cầu (và 13 preflight nếu kèm Bearer) mỗi lần mở một vùng. Thay bằng một biểu đồ có bộ chọn metric. Thay thế: tải sparkline lười khi cuộn tới; để sau nếu cần.
+
+---
+
+## 2. Stack và package
+
+### 2.1 Quyết định
+
+| Mục | Đề xuất | Lý do | Thay thế đã xét |
+|---|---|---|---|
+| Ngôn ngữ | **TypeScript `strict`** | Hợp đồng API dày; `vue-tsc` bắt lệch kiểu lúc build | JS thuần: mất kiểm tra |
+| Công cụ build | **Vite 8** | Yêu cầu dự án | — |
+| Router | **vue-router 4.6.4** | Đủ dùng. Runtime 27 package thay vì **71** nếu dùng v5 **[đo]**, vì v5 gộp công cụ build vào `dependencies` | v5: nhiều phụ thuộc, không được gì thêm cho SPA này |
+| Trạng thái | **Composable + module TS thuần, không Pinia** (Q5) | Chỉ có 4 trạng thái nhỏ dùng chung (phiên, số chưa đọc, danh mục, khóa rate limit). Lõi xác thực phải là TS không phụ thuộc framework để test hai tab, nên Pinia chỉ là lớp bọc mỏng và kéo thêm `@pinia/testing` | Pinia 4.1.0 (MIT, 2 KB gz): quy ước rõ cho 3 người, có devtools. Đổi sau rất cục bộ vì mọi nơi gọi `useX()` |
+| HTTP | **`fetch` + lớp client tự viết** | Interceptor chỉ ~100 dòng và là mã nhạy cảm cần thử đột biến | axios 1.21 (4 phụ thuộc): interceptor có sẵn nhưng không có sẵn logic "một lần duy nhất giữa các tab" |
+| Bản đồ | **Leaflet 1.9.4** | Prototype đã dùng; nhỏ; không cần khóa API; BSD-2 | MapLibre GL: nặng, cần WebGL. Chỉ danh sách: rẻ nhất nhưng mất yêu cầu bản đồ (Q6) |
+| Biểu đồ | **uPlot 1.6.32** (Q8) | Một loại biểu đồ, tối đa 200 điểm, 0 phụ thuộc, có trục thời gian, dải min–max, ngắt đoạn khi `null` | Bảng dưới |
+| CSS | **CSS thuần + biến**, không framework | Ít màn hình; prototype đã có sẵn ngôn ngữ thị giác | Tailwind: thêm công cụ build |
+| i18n | **Không thư viện**, giao diện tiếng Anh (Q4) | Mọi chuỗi server đều tiếng Anh | vue-i18n 11.4 (13 KB gz) |
+| Kiểm tra mã | `vue-tsc` + test quét mã nguồn (§6.2); **không ESLint** ở bước này (Q13) | ESLint kéo thêm khoảng 100 package **[chưa kiểm số chính xác]** | eslint + eslint-plugin-vue |
+| Test | **Vitest + Vue Test Utils + jsdom**; e2e **Playwright** với trình duyệt có sẵn (Q3) | §8 | happy-dom: ít package hơn (106 so với 125 **[đo]**) nhưng kém sát chuẩn |
+
+So sánh biểu đồ (file phát hành đã minify, tự nén gzip trong bộ nhớ **[đo]**):
+
+| Thư viện | License | min | gzip | Phụ thuộc | A11y |
+|---|---|---|---|---|---|
+| **uPlot 1.6.32** | MIT | 50 KB | **22 KB** | 0 | Canvas: không có sẵn, phải tự làm |
+| Chart.js 4.6.1 | MIT | 205 KB | 69 KB | 1 | Canvas: như trên; quen thuộc hơn cho sinh viên |
+| ECharts 6.1.0 | Apache-2.0 | gói 59 MB | — | 2 | Có `aria` tự sinh; quá nặng |
+| SVG tự viết | — | ~3 KB | ~1 KB | 0 | Tốt nhất, nhưng tự viết trục thời gian và tooltip |
+
+Dù chọn thư viện canvas nào, cách đáp ứng a11y là như nhau: `<figure>` có `role="img"` + `aria-label` tóm tắt ("AQI ở Hanoi 24 giờ qua: thấp nhất 95, cao nhất 104, mới nhất 95") + nút "Xem dạng bảng" hiện `<table>` thật (§3.6).
+
+### 2.2 Danh sách package cần duyệt
+
+Chưa cài. Chọn bản **mới nhất có tuổi từ 14 ngày trở lên** tại 2026-11-09, ghim chính xác (không `^`). Lý do: vue, vite, vitest, jsdom, Playwright đều vừa ra bản mới trong vòng 7 ngày; chờ 14 ngày giảm rủi ro chuỗi cung ứng. Số liệu từ npm registry **[đo]**.
+
+**Runtime (vào bundle):**
+
+| Package | Version | Ngày | License | Gói | gzip trong bundle |
+|---|---|---|---|---|---|
+| `vue` | 3.5.44 | 2026-10-13 | MIT | 2,5 MB | 42 KB (đo trên 3.5.45) |
+| `vue-router` | 4.6.4 | 2025-12-11 | MIT | 0,6 MB | 10 KB |
+| `leaflet` | 1.9.4 | 2023-05-18 | BSD-2-Clause | 3,6 MB | 41 KB + 3 KB CSS |
+| `uplot` | 1.6.32 | 2025-03-14 | MIT | 0,5 MB | 22 KB + 1 KB CSS |
+
+**Dev (không vào bundle):**
+
+| Package | Version | Ngày | License | Node yêu cầu |
+|---|---|---|---|---|
+| `vite` | 8.3.5 | 2026-10-21 | MIT | `^20.19 \|\| >=22.12` |
+| `@vitejs/plugin-vue` | 6.0.10 | 2026-10-10 | MIT | `^20.19 \|\| >=22.12` |
+| `typescript` | 6.0.3 | 2026-04-16 | Apache-2.0 | `>=14.17` |
+| `vue-tsc` | 3.3.13 | 2026-10-10 | MIT | — |
+| `vitest` | 5.0.5 | 2026-10-15 | MIT | `^22.12 \|\| ^24 \|\| >=26` |
+| `@vue/test-utils` | 2.5.1 | 2026-09-16 | MIT | — |
+| `jsdom` | 30.1.3 | 2026-10-15 | MIT | `^22.22.2 \|\| ^24.15 \|\| >=26` |
+| `@types/leaflet` | 1.9.22 | 2026-08-01 | MIT | — |
+| `@playwright/test` | 1.64.1 | 2026-10-14 | Apache-2.0 | `>=20` |
+
+**TypeScript 6.0.3, không phải 7.0.2 (`latest`):** bản 7 là bản viết lại, dùng binary riêng theo nền tảng; `vue-tsc` dựa trên API của TypeScript qua Volar, còn `typescript-eslint` mới nhất vẫn ghi `<6.1.0`. Tương thích của `vue-tsc` với TS 7 **[chưa kiểm]**.
+
+**Toàn bộ cây phụ thuộc** (tự duyệt trên registry cho win32-x64, ước lượng; **`npm ci` thật có thể lệch nhẹ**) **[đo]**:
+
+| | Số package | Giải nén | Advisory | Deprecated | Install script |
+|---|---|---|---|---|---|
+| Runtime | 27 | ~21 MB | **0** | 0 | 0 |
+| Runtime + dev | 130 | **~130 MB** | **2 moderate** | 0 | 0 |
+
+Không có xung đột peer dependency giữa các version trên **[đo]**. License trong cả cây: MIT 100, BSD-2 4, BSD-3 2, Apache-2.0 7, ISC 7, BlueOak-1.0.0 5, MPL-2.0 2 (`lightningcss`, chỉ công cụ build), MIT-0 2, CC0 1. Không có copyleft mạnh.
+
+**Kết quả `npm audit` dự kiến:** `npm audit --omit=dev` sạch. `npm audit` đầy đủ báo **2 moderate**, cả hai chỉ ở dev và cùng đường phụ thuộc `@vue/test-utils` → `js-beautify@2.0.3`:
+
+| Package | Bản | Advisory | Tình trạng |
+|---|---|---|---|
+| `glob` | 13.0.7 | GHSA-3g3m-2fjr-6pw4 (bỏ qua hủy `AbortSignal`) | `js-beautify` ghim `^13.0.6`; bản vá ở 14.x (`glob` latest 14.0.4) |
+| `minimatch` | 10.2.6 | GHSA-g3hv-75wg-m249 (DoS qua mẫu glob) | Qua `glob` và `editorconfig`; vá ở `>=11.0.1` |
+
+Hai lỗi cần kẻ tấn công điều khiển tham số của glob / mẫu glob; ở đây chúng chỉ chạy lúc test, không có đầu vào ngoài. Số trên lấy từ endpoint `advisories/bulk` với cây tự duyệt, chưa phải `npm audit` trên lockfile thật **[đo, gián tiếp]**. Xem Q2.
+
+### 2.3 Cách cài (sau khi duyệt)
+
+```
+npm ci --ignore-scripts      # cả cây không có install script nào [đo]; chạy được hay không [chưa kiểm]
+```
+
+- Cache npm trỏ vào `.tmp/npm-cache` (`npm_config_cache`), không ghi `%LocalAppData%` (quy tắc 1).
+- `package-lock.json` được commit.
+
+### 2.4 Kích thước bundle dự kiến
+
+Thư viện: 42 + 10 + 41 + 3 + 22 + 1 = **119 KB gzip** (trần, chưa tính tree-shaking). Mã ứng dụng **[chưa kiểm]**.
+Tách chunk theo route: Leaflet chỉ tải ở `/`, uPlot chỉ tải ở `/regions/:slug`, admin riêng. Ngân sách: JS ban đầu ≤ 80 KB gzip, kiểm ở Bước 3a.
+
+### 2.5 E2E không tải trình duyệt
+
+`@playwright/test` với `channel: 'msedge'` (hoặc `'chrome'`) dùng trình duyệt đã có trên máy. Không chạy `playwright install` (khoảng vài trăm MB, ghi vào `%LocalAppData%`, trái quy tắc 1 và 3).
+Đánh đổi: không kiểm được Firefox / Safari bằng tự động. Playwright 1.64 điều khiển Edge / Chrome 156 **[chưa kiểm]**.
+
+---
+
+## 3. Kiến trúc
+
+### 3.1 Vị trí và cấu trúc
+
+`frontend/` ở gốc repo (không nằm trong `src/`, vốn là .NET). `node_modules/`, `dist/`, `.tmp/` đã nằm trong `.gitignore` **[đo]**.
+
+```
+frontend/
+  Dockerfile  nginx/default.conf  index.html  vite.config.ts  tsconfig*.json
+  package.json  package-lock.json  playwright.config.ts  .env.example
+  src/
+    main.ts  App.vue
+    router/index.ts            # meta: { requiresAuth, roles }; lazy import từng view
+    api/
+      client.ts                # NƠI DUY NHẤT gọi fetch()
+      problem.ts               # ApiError, đọc ProblemDetails
+      problemMessages.ts       # mã lỗi → câu cho người dùng
+      types.ts                 # kiểu TS viết tay từ DTO / handoff
+      environmental.ts  identity.ts  notifications.ts   # mỗi route một hàm có kiểu
+    auth/                      # TS thuần, không import Vue
+      session.ts               # đọc / ghi / kiểm ew.session, sự kiện storage
+      locks.ts                 # LockProvider: Web Locks + hợp đồng thuê dự phòng
+      refresh.ts               # RefreshCoordinator
+      redirect.ts              # kiểm ?redirect= chống open redirect
+      useSession.ts            # bọc reactive cho Vue
+    notifications/             # poller.ts  leader.ts  useUnread.ts
+    ratelimit/blocks.ts        # "bị chặn tới T" dùng chung giữa các tab
+    composables/  components/  views/  styles/tokens.css
+  tests/unit/  tests/component/  tests/fakes/  e2e/
+```
+
+Quy tắc phụ thuộc: `views → composables → api → auth`. `auth/` và `api/` không import Vue, để test trong môi trường node với đồng hồ giả.
+
+### 3.2 Lớp gọi API duy nhất
+
+`apiFetch(path, options)` là cửa duy nhất. Một test quét mã nguồn đỏ nếu `fetch(` xuất hiện ở file khác.
+
+| Bước | Việc |
+|---|---|
+| Vào | Chỉ nhận đường dẫn bắt đầu bằng `/api/`, tự ghép `VITE_API_BASE_URL`. **URL tuyệt đối bị từ chối**, nên token không thể gửi nhầm ra origin khác |
+| Rate limit | Nếu scope đang bị chặn (`ratelimit/blocks.ts`) thì trả lỗi ngay, không gọi mạng |
+| Trước gửi | `auth: 'required' \| 'optional' \| 'none'`. Nếu có phiên và còn ≤ 60 s thì làm mới chủ động (§4.3). Không có phiên thì **không** gửi `Authorization` |
+| Gửi | `credentials: 'omit'`, `AbortSignal` (hủy khi đổi route) + timeout 15 s (Gateway 10 s) |
+| Sau nhận | `401` → §4.4; `429` → ghi khối chặn; lỗi khác → `ApiError` |
+
+`X-Request-Id` **không gửi** từ client: GET ẩn danh sẽ mất tính "simple request" và phát sinh preflight. Chỉ đọc từ phản hồi.
+
+Mỗi hàm endpoint khai báo sẵn policy rate limit của nó (theo §3.1 của handoff), nên `apiFetch` biết scope nào bị chặn.
+
+### 3.3 Kiểu TypeScript
+
+Không có OpenAPI trong backend (tìm `AddOpenApi`, `Swashbuckle`, `MapOpenApi` trong `src/` không thấy **[đo]**). Viết tay `api/types.ts` từ DTO và handoff §3.5. Chống lệch: fixture JSON sao từ các ví dụ **[đã kiểm]** của handoff, kiểm kiểu lúc build; Bước 3b chạy một kịch bản gọi cả 25 route thật và so tập khóa JSON với fixture.
+
+### 3.4 Lỗi thống nhất
+
+`ApiError { status, code, detail, traceId, requestId, retryAfter }`. Rẽ nhánh **chỉ theo `code`** (phần sau `/problems/`), không theo `detail`.
+
+| Loại | Xử lý |
+|---|---|
+| Lỗi kiểm dữ liệu (400) | Hiện cạnh trường liên quan, câu lấy từ `problemMessages.ts` |
+| `401` | Client xử lý (§4.4); view chỉ thấy khi phiên đã kết thúc |
+| `403 forbidden` | Thử làm mới token đúng một lần rồi gọi lại (vai trò có thể vừa đổi, handoff §2.6); vẫn 403 → trang "không đủ quyền" |
+| `404` thực thể | Trạng thái rỗng theo ngữ cảnh; `notification-not-found` → tải lại danh sách |
+| `429` | Đếm ngược (§5.3) |
+| `5xx`, mạng | Thông báo chung + nút thử lại |
+| Mã lạ | Câu chung, luôn kèm `requestId` / `traceId` để báo lỗi (`ProblemMessage.vue`) |
+
+Test bắt buộc: `problemMessages` phủ đủ danh mục ở Phụ lục A của handoff.
+
+### 3.5 Ngôn ngữ
+
+Tiếng Anh (Q4). Lý do: `title` / `body` / `advice` thông báo, `detail` lỗi, nhãn metric và nhãn mức đều do server trả bằng tiếng Anh. Giao diện tiếng Việt sẽ trộn hai thứ tiếng, trừ khi dịch toàn bộ phần server từ `rule.code` + `conditions`.
+Ngày giờ bằng `Intl.DateTimeFormat` theo locale trình duyệt, có ghi múi giờ. `<html lang="en">`.
+
+### 3.6 Khả năng tiếp cận (mục tiêu WCAG 2.2 AA)
+
+| Chủ đề | Thiết kế |
+|---|---|
+| Điều hướng | Link "Skip to content"; đổi route thì chuyển focus tới `<h1>` và đặt `document.title` |
+| Form | `<label>` thật, lỗi gắn `aria-describedby` + `aria-invalid`; `autocomplete` đúng (`email`, `current-password`, `new-password`) |
+| Màu | **Không chỉ dùng màu**: luôn kèm nhãn chữ của mức |
+| Huy hiệu | `aria-label="3 unread notifications"`; `aria-live="polite"` chỉ khi số tăng |
+| Bản đồ | Danh sách xếp hạng là phương án tương đương đầy đủ (mỗi dòng là `<a>`). Marker có `title`, bàn phím theo mặc định Leaflet. Không `flyTo` khi `prefers-reduced-motion` |
+| Biểu đồ | `figure` + `aria-label` tóm tắt + bảng dữ liệu (§2.1) |
+| Lớp bản đồ | `<button aria-pressed>` thay cho `div` bấm được như prototype |
+
+**Tương phản của màu server trên chữ trắng [đo, tính theo công thức WCAG]:**
+
+| Màu | Mức | Chữ trắng | Chữ đen |
+|---|---|---|---|
+| `#2e7d32` | 0 | 5,13 ✓ | 4,10 |
+| `#b78900` | 1 | **3,19 ✗** | 6,59 ✓ |
+| `#e65100` | 2 | **3,79 ✗** | 5,54 ✓ |
+| `#c62828` | 3 | 5,62 ✓ | 3,74 |
+| `#6a1b9a` | 4 | 9,39 ✓ | 2,24 |
+| `#4e342e` | 5 | 11,32 ✓ | 1,85 |
+| `#9e9e9e` | No data | **2,68 ✗** | 7,84 ✓ |
+
+Prototype dùng chữ trắng cho mọi mức, tức trượt AA ở 3 màu. Thiết kế: hàm chọn chữ đen hay trắng theo tương phản lớn hơn; màu nền vẫn do server cấp.
+
+### 3.7 Responsive và làm mới dữ liệu
+
+Một cột dưới 820px (như prototype), tối thiểu 320px; bảng rộng chuyển thành thẻ; vùng bấm tối thiểu 24×24px.
+
+| Dữ liệu | Tần suất |
+|---|---|
+| R1, R2, R11 | Một lần mỗi phiên trang (cache trong bộ nhớ) |
+| R3, R5, R6 | 60 s, chỉ khi tab hiện và đang ở màn hình đó |
+| R4 | Khi đổi metric hoặc khoảng thời gian |
+| R23 | §5 |
+
+`stale: true` phải hiển thị rõ; khi cả 13 metric cùng stale thì có băng thông báo "Data may be out of date" kèm thời điểm `updatedAt`.
+R4 không trả bucket rỗng: client tự chèn `null` khi khoảng cách giữa hai điểm vượt 1,5 lần `bucket` để biểu đồ ngắt đoạn thay vì nối thẳng.
+
+---
+
+## 4. Xác thực
+
+### 4.1 Nơi lưu token: đánh đổi XSS và CSRF
+
+| Phương án | XSS | CSRF | Đa tab / tải lại | Khả thi |
+|---|---|---|---|---|
+| Cookie `HttpOnly` | JS không đọc được | Có rủi ro, cần `SameSite` + token | Tốt | **Không**: backend trả token trong thân JSON, CORS không cho credentials (Identity §6.4) |
+| Chỉ trong bộ nhớ | Mất khi đóng trang | Không | **Mất khi tải lại**; mỗi tab tự làm mới, dễ đụng độ | Được, UX kém |
+| `sessionStorage` | Đọc được | Không | Không chia sẻ giữa tab | Được, cùng vấn đề |
+| **`localStorage`** (đề xuất, Q9) | Đọc được | **Không** (Bearer không tự gắn vào request) | Chia sẻ, sống qua tải lại | Được |
+
+Đề xuất: một khóa `ew.session` = `{v:1, accessToken, accessExpiresAtLocal, refreshToken, refreshExpiresAt, user}`.
+
+Nói thẳng về rủi ro: một lỗi XSS đọc được **refresh token, tức quyền truy cập dài hạn** (trượt 7 ngày, tuyệt đối 30 ngày). Đề xuất vẫn giữ `localStorage` vì đa tab và tải lại cần nơi chia sẻ, và giảm rủi ro bằng: CSP không `unsafe-inline` (§6.1), không `innerHTML` với dữ liệu server, ít phụ thuộc runtime (27 package), xoay vòng có phát hiện dùng lại (kẻ cắp và chủ thật đụng nhau thì cả họ token bị thu hồi).
+
+Access token để chung trong `ew.session`: XSS đọc được cái này thì cũng đọc được refresh token, tách ra không thêm an toàn.
+
+Vai trò lấy từ `user.role` của phản hồi đăng nhập / làm mới; **không giải mã JWT** ở client. Vai trò ở client chỉ để ẩn hiện giao diện, server mới quyết định.
+
+`localStorage` không dùng được (chế độ riêng tư, hết hạn mức): giữ phiên trong bộ nhớ của tab + băng cảnh báo.
+
+### 4.2 Làm mới MỘT LẦN DUY NHẤT giữa các tab
+
+Đã kiểm thật: hai refresh đồng thời với cùng token cho một 200 + một 401, và token của bên thắng cũng chết (handoff §2.3). Không có thời gian ân hạn.
+
+```
+refreshCoordinator.ensureFresh(failedAccessToken?):
+  (gộp single-flight trong tab: đã có promise đang chạy thì trả promise đó)
+  lock.request('ew-refresh', { timeout: 20 s }):
+    s = session.read()
+    nếu không có s            → ném SessionEnded
+    nếu failedAccessToken và s.accessToken ≠ failedAccessToken
+                              → return s          // tab khác đã làm mới xong
+    nếu không có failedAccessToken và còn > 60 s → return s
+    res = POST /auth/refresh (timeout 15 s, không qua interceptor)
+    200                       → ghi session; return
+    401 invalid-refresh-token → s2 = session.read()
+                                nếu s2.refreshToken ≠ s.refreshToken → return s2   // dự phòng: tab khác thắng
+                                xóa session; ném SessionEnded
+    429                       → ghi khối chặn; ném RateLimited   (GIỮ phiên)
+    mạng / 5xx / timeout      → ném Transient                    (GIỮ phiên)
+```
+
+Điểm thiết kế:
+
+- **Chỉ `401 invalid-refresh-token` mới kết thúc phiên.** Mạng lỗi, `429`, `5xx` không đăng xuất người dùng.
+- So sánh theo **access token đã bị 401** chứ không theo thời gian: tab nào có token mới rồi thì khỏi gọi.
+- Hết thời gian chờ khóa (tab giữ khóa treo) → `Transient`, **không** đi vòng khóa.
+- Mã `client.ts` không tự gọi `/auth/refresh`; chỉ `refresh.ts` được phép.
+
+**Phương án dự phòng** khi `navigator.locks` không có (trình duyệt cũ; **hoặc truy cập qua HTTP bằng IP LAN**, vì Web Locks chỉ có trong secure context; `http://localhost` vẫn được tính là secure): hợp đồng thuê `ew.refresh.lease = {tabId, expiresAt}` trong `localStorage`, ghi rồi đọc lại sau 50 ms, chờ ngẫu nhiên 100–500 ms nếu thua. Phương án này **giảm chứ không loại bỏ** được đua; nếu hai tab vẫn đụng nhau thì người dùng phải đăng nhập lại. Hiện cảnh báo trong console dev khi dùng dự phòng.
+
+`LockProvider` là interface, nên cùng bộ test chạy với cả hai cài đặt.
+
+### 4.3 Token hết hạn giữa chừng
+
+Hạn tính bằng **thời điểm nhận phản hồi + `expiresIn`** theo đồng hồ của máy, lưu `accessExpiresAtLocal`. Không dùng `accessTokenExpiresAt` để so (đồng hồ máy có thể lệch).
+Làm mới chủ động **lúc sắp gửi request** khi còn ≤ 60 s; không dùng timer nền, vì timer bị bóp ở tab ẩn và mỗi tab sẽ có một timer. Nhánh 401 ở §4.4 là lưới an toàn cho đồng hồ sai, token bị thu hồi.
+
+### 4.4 Xử lý 401 đúng một lần thử lại
+
+```
+gửi với token T
+  401 và code = unauthorized và auth ≠ 'none':
+      ensureFresh(T)
+        SessionEnded → về /login?redirect=<đường hiện tại>, xong
+        RateLimited / Transient → báo lỗi tạm thời cho view, GIỮ phiên, KHÔNG thử lại
+      gửi lại đúng MỘT lần với token mới (cờ retried)
+        vẫn 401 → xóa phiên, về /login, KHÔNG lặp
+```
+
+- Cờ `retried` nằm trên từng request; retry an toàn vì 401 nghĩa là request chưa được xử lý.
+- `/auth/*` dùng `auth: 'none'`: `401 invalid-credentials` không bao giờ kích hoạt làm mới.
+- Route công khai kèm token sai cũng đi nhánh này (handoff §1.5).
+
+**Dùng lại refresh token:** server trả cùng một `401 invalid-refresh-token` cho token sai / hết hạn / bị thu hồi / dùng lại, nên client **không phân biệt được** và không cần: về `/login` với câu "Your session has ended. Please sign in again." Không nói "phát hiện đánh cắp".
+
+**Mất phản hồi (rủi ro đã biết):** nếu server đã xoay token nhưng phản hồi không tới client, lần làm mới sau sẽ dùng token cũ → bị coi là dùng lại → phiên kết thúc. Không có cách né phía client khi backend không có ân hạn. Chấp nhận: người dùng đăng nhập lại.
+
+### 4.5 Đăng xuất đa tab và đổi tài khoản
+
+- Đăng xuất: trong khóa `ew-refresh` (để không đua với một lần làm mới đang chạy), đọc refresh token, **xóa `ew.session` trước**, rồi gọi R10; R10 lỗi vẫn coi là đã đăng xuất.
+- Tab khác nhận sự kiện `storage` với giá trị `null` → dừng poller, xóa cache, về `/login` nếu đang ở trang cần đăng nhập.
+- `storage` báo **`user.id` khác** (đăng nhập tài khoản khác ở tab kia) → xóa toàn bộ cache theo người dùng rồi tải lại trang, tránh hiển thị thông báo của người trước.
+- Đổi mật khẩu thành công: xóa phiên, về `/login` (handoff §2.2).
+- `?redirect=` chỉ nhận đường dẫn bắt đầu bằng đúng một `/` và không chứa `\` (chống open redirect).
+
+Sau đăng ký (`201`, không có token): chuyển sang `/login` với email điền sẵn, không tự đăng nhập (tiết kiệm một lần băm và một lượt `auth-strict`).
+
+---
+
+## 5. Thăm dò thông báo
+
+### 5.1 Tab đại diện
+
+| Việc | Thiết kế |
+|---|---|
+| Ai thăm dò | Tab **đang hiện**, giữ khóa `ew-poll-unread`. Tab ẩn không xin khóa |
+| Khi bị ẩn | `AbortController` nhả khóa, tab hiện khác đang chờ sẽ nhận (nếu tab ẩn giữ khóa thì không ai thăm dò) |
+| Phát số đếm | `BroadcastChannel('ew-unread')` cho mọi tab, kể cả tab ẩn |
+| Không có Web Locks | Bầu chọn bằng `ew.poll.leader = {tabId, ts}`, ghi mỗi 20 s, `ts` cũ hơn 45 s thì tab khác nhận |
+| Đăng xuất / chưa đăng nhập | Không chạy; nhả khóa |
+
+### 5.2 Nhịp
+
+- Chu kỳ **60 s** (`GET unread-count`, R23).
+- Lưu `ew.unread.lastPollAt` trong `localStorage`. Tab mới làm đại diện chỉ chờ phần còn lại của 60 s; chuyển qua lại giữa các tab không tạo chùm yêu cầu.
+- Khi tab hiện lại: thăm dò ngay nếu lần trước đã quá 60 s.
+- Sau khi đánh dấu đã đọc: cập nhật số tại chỗ, phát qua kênh, lần thăm dò sau sẽ đối chiếu.
+- Số **tăng** và hộp thư đang mở → tải lại trang đầu (không dùng cursor cũ).
+- `capped: true` → hiện "1000+".
+
+### 5.3 429 và lỗi
+
+| Trường hợp | Xử lý |
+|---|---|
+| `429` | Đọc `Retry-After` (thiếu hoặc không phải số thì 60), ghi `ew.blockedUntil.account`; **mọi tab** dừng scope này tới hết hạn, cộng jitter 0–5 s |
+| `401` | Qua `apiFetch` (§4.4); `SessionEnded` dừng poller |
+| Mạng, `5xx` | Lùi 60 → 120 → 300 s, tối đa 300 s; không hiện thông báo lỗi mỗi lần; giữ số cũ và đánh dấu mờ |
+
+`429` ở view: đếm ngược cạnh nút, khóa nút, **không** tự thử lại POST / PUT / DELETE. Phân biệt `too-many-attempts` và `too-many-requests` (handoff §2.5).
+
+Tác dụng phụ cần biết: tab hiện đang thăm dò sẽ làm mới token mỗi 15 phút, nên phiên trượt mãi tới trần tuyệt đối 30 ngày. Không có đăng xuất do không hoạt động (Q11).
+
+---
+
+## 6. Bảo mật frontend
+
+### 6.1 CSP (đặt ở nginx)
+
+```
+default-src 'none'; script-src 'self'; style-src 'self';
+img-src 'self' https://tile.openstreetmap.org;
+connect-src <API_ORIGIN>; font-src 'self'; manifest-src 'self';
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+```
+
+| Điểm cần giữ để CSP chạy | Lý do |
+|---|---|
+| Không dùng `style="..."` tĩnh trong template và chuỗi HTML | Bị `style-src 'self'` chặn; Vue còn gom cây tĩnh lớn bằng `innerHTML` nên `style` tĩnh sẽ hỏng âm thầm. `:style` động dùng CSSOM nên không sao |
+| `assetsInlineLimit: 0` | Không phát sinh `data:` cho ảnh |
+| `form-action 'none'` | Form chỉ xử lý bằng JS; JS lỗi thì mật khẩu không bị gửi đi theo query |
+
+Vite dev không đặt CSP, nên CSP **chỉ kiểm được ở container** (Bước 3a). Leaflet và uPlot chạy dưới CSP này **[chưa kiểm]**.
+
+Header khác: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin` (xem §6.5).
+
+### 6.2 Không chèn HTML từ dữ liệu server
+
+- Cấm `v-html`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`. **Test quét mã nguồn** đỏ nếu xuất hiện.
+- `body` thông báo: `{{ }}` + `white-space: pre-wrap`.
+- **Leaflet nhận chuỗi là chèn HTML** (`divIcon({html})`, `bindPopup`, `bindTooltip`). Thiết kế: luôn truyền `HTMLElement` tạo bằng `createElement` + `textContent`; test đưa tên vùng chứa `<img onerror>` phải ra văn bản. Tính năng truyền `HTMLElement` cho `divIcon` **[chưa kiểm trên 1.9.4]**.
+
+### 6.3 Bí mật và biến môi trường
+
+- Bundle **không chứa bí mật nào**: backend không có khóa dành cho client; Vue không dùng API key.
+- Biến `VITE_*` đi thẳng vào bundle nên **chỉ chứa giá trị công khai**. Biến duy nhất: `VITE_API_BASE_URL`.
+- `frontend/` có `.env.example` riêng; `envDir` là `frontend/`, **không bao giờ** trỏ về gốc repo (nơi có `.env` bí mật).
+- API key mới tạo: chỉ giữ trong biến của component, hiện một lần, không vào storage, xóa khi rời trang.
+- `build.sourcemap: false`. Không log token, mật khẩu, email.
+- Bước 3a quét `dist/` tìm `JWT_`, `INTERNAL_API`, `WAQI`, `eyJ`, `ewr_`, `ewk_`.
+
+### 6.4 CORS và cách gọi API: gọi thẳng Gateway, không proxy
+
+| Phương án | Ưu | Nhược |
+|---|---|---|
+| **Gọi thẳng `http://localhost:5000`** (đề xuất) | Dev giống production; kiểm được CORS thật, đúng yêu cầu handoff §1.2 | Có preflight |
+| Vite proxy lúc dev (Identity §13 từng gợi ý) | Không cần CORS lúc dev | Che lỗi CORS; dev khác production |
+| nginx proxy `/api` khi deploy | Cùng origin, không preflight | Thêm một tầng; lệch khỏi thiết kế Gateway là cửa duy nhất |
+
+Gateway chỉ cho **đúng một origin**, so khớp tuyệt đối: `http://localhost:5173`. `http://127.0.0.1:5173` sẽ bị chặn. Vì vậy Vite đặt `strictPort: true` (không tự nhảy sang 5174) và container chạy ở cùng cổng host (§7.2).
+
+### 6.5 Tile OpenStreetMap
+
+Chính sách OSM **[đo: đọc trang `operations.osmfoundation.org/policies/tiles/`]** yêu cầu: ghi công hiển thị rõ, trình duyệt gửi `Referer` hợp lệ, **không đặt `Referrer-Policy` chặn Referer**, không tải trước hàng loạt, không gửi `no-cache`.
+
+Hệ quả: **nginx không được chép `Referrer-Policy: no-referrer` của Gateway**, nếu không tile có thể bị từ chối. Dùng URL `https://tile.openstreetmap.org/{z}/{x}/{y}.png` thay cho `{s}.` của prototype. OSM có chấp nhận Referer từ `localhost` không **[chưa kiểm]**. Không có Internet (phòng lab): nền bản đồ trống nhưng marker và danh sách xếp hạng vẫn dùng được.
+
+---
+
+## 7. Triển khai
+
+### 7.1 Dockerfile hai tầng
+
+| Tầng | Image | Việc |
+|---|---|---|
+| build | `node:24-alpine` (60 MB nén **[đo]**) | `npm ci --ignore-scripts`; `vue-tsc`; `vite build` với `ARG VITE_API_BASE_URL` |
+| runtime | `nginxinc/nginx-unprivileged:stable-alpine` (24 MB nén **[đo]**) | Chép `dist/` + `default.conf` |
+
+Vì sao image `unprivileged`: chạy không root, nghe 8080, khớp quy ước "container 8080" của repo. Thay thế: `nginx:stable-alpine` (25 MB), master chạy root.
+`API_ORIGIN` của CSP và `VITE_API_BASE_URL` lấy từ **cùng một build arg**, để hai giá trị không lệch nhau.
+
+Context là repo root theo quy ước, Dockerfile ở `frontend/`. **Phải `COPY` từng đường dẫn, không `COPY . .`**, vì `.dockerignore` gốc **không loại `.env`** **[đo]** (hiện an toàn chỉ vì các Dockerfile khác đều COPY cụ thể). Đề xuất thêm `.env` vào `.dockerignore` trong một commit nhỏ riêng.
+
+nginx: SPA fallback `try_files $uri /index.html`; `index.html` `no-cache`; asset có hash `immutable`; `/health` trả 200.
+
+### 7.2 Compose
+
+| Mục | Giá trị |
+|---|---|
+| Service | `frontend`, chỉ build image này, không `--build` toàn bộ |
+| Cổng | `${FRONTEND_PORT:-5173}:8080` |
+| Build arg | `VITE_API_BASE_URL: ${FRONTEND_API_ORIGIN:-http://localhost:5000}` |
+| Thêm vào `.env.example` | `FRONTEND_PORT`, `FRONTEND_API_ORIGIN` (chỉ tên + giá trị công khai) |
+| CORS | Giữ mặc định `GATEWAY_CORS_ORIGIN=http://localhost:5173`. Đổi `FRONTEND_PORT` thì phải đổi biến này |
+
+Cổng 5173 trùng với Vite dev có chủ đích: một giá trị CORS phục vụ cả hai. Không chạy hai thứ cùng lúc. Không đổi mã Gateway (quy tắc 7).
+
+### 7.3 Chạy dev không Docker
+
+```bash
+docker compose up -d --no-build postgres rabbitmq mailhog identity-api environmental-api notification-worker gateway
+# dừng service frontend nếu đang chạy (cùng cổng 5173)
+cd frontend && npm run dev     # http://localhost:5173, strictPort
+```
+
+### 7.4 Ảnh hưởng ổ C (quy tắc 11)
+
+Dư địa thật: **6,3 − 5,0 = 1,3 GB**. Ước lượng, chưa đo:
+
+| Khoản | Ước lượng |
+|---|---|
+| `frontend/node_modules` (host) | ~130 MB **[đo trên registry]** |
+| Cache npm trong `.tmp/` | ~60 MB, xóa được |
+| Image `node:24-alpine` giải nén | ~170 MB |
+| Layer `npm ci` trong build | ~130 MB |
+| Image runtime + dist | ~65 MB |
+| **Tổng** | **~550 MB** |
+
+Còn lại khoảng 5,7 GB sau Bước 3a. Dư địa mỏng: các lần chạy trước đã tự mất khoảng 0,2 GB (log và dữ liệu Docker). Đo trước và sau mỗi lần build; dưới 5 GB thì dừng. Tôi không prune (quy tắc 11); xem Q10.
+
+---
+
+## 8. Kiểm thử
+
+### 8.1 Đơn vị và thành phần (Vitest)
+
+Bộ giả dùng chung (`tests/fakes/`): `FakeLockManager` (FIFO), `FakeStorage` (phát sự kiện `storage` sang "tab" khác), `FakeBroadcastChannel`, `FakeIdentity` (mô phỏng đúng xoay vòng và thu hồi cả họ khi dùng lại), đồng hồ giả. "Hai tab" là hai `RefreshCoordinator` dùng chung bộ giả.
+
+| Nhóm | Ca bắt buộc |
+|---|---|
+| `session` | Đọc / ghi; JSON hỏng → xóa; sai `v` → xóa; `localStorage` ném lỗi → bộ nhớ; sự kiện `storage` |
+| `refresh` | Hai tab → **đúng 1** POST refresh; năm request song song một tab → 1; tab thua dùng token mới; `401` kết thúc phiên; **`429`, `5xx`, mạng giữ phiên**; timeout khóa; response thiếu trường; cả hai `LockProvider` |
+| `client` | Gắn Bearer; không có phiên thì **không** có header; URL tuyệt đối bị từ chối; làm mới chủ động ở 61 s / 59 s; 401 → làm mới → thử lại **đúng 1 lần**; 401 lần hai → về login, không lặp; `/auth/*` không kích hoạt làm mới; 403 làm mới một lần; khối chặn 429 |
+| `problem` | Đủ trường; thân không phải JSON; `Retry-After` thiếu / rác; `problemMessages` phủ đủ Phụ lục A |
+| `redirect` | `/x` nhận; `//evil`, `/\evil`, `https://evil`, rỗng bị bỏ |
+| `poller` | 60 s; dừng khi ẩn; chạy ngay khi hiện lại nếu đã quá 60 s; một đại diện giữa nhiều tab; đổi đại diện không tạo chùm; `Retry-After`; lùi khi mạng lỗi; dừng khi đăng xuất |
+| Router | Chưa đăng nhập → `/login`; sai vai trò → trang không đủ quyền |
+| Thành phần | `MetricCard` (`unit: ""`, `value: null`, stale); chọn màu chữ; form subscription (`ineffective-subscription`); inbox (cursor, `null`, `read-all` với `upTo` là id mới nhất); badge `1000+`; đếm ngược 429 |
+| Bản đồ / biểu đồ | Tên vùng chứa HTML ra văn bản; chèn `null` khi có khoảng trống; không có AQI → "No data" |
+| Quét mã nguồn | Cấm `v-html` và nhóm API §6.2; `fetch(` chỉ ở `client.ts`; `/auth/refresh` chỉ ở `refresh.ts`; `style="` trong `.vue` |
+
+Mọi test không gọi mạng thật, không chạm service đang chạy (quy tắc 4).
+
+### 8.2 Thử đột biến phần xác thực (quy tắc 13)
+
+Làm tay: sửa tạm từng chỗ, chạy test, phải đỏ, khôi phục. Không thêm Stryker (thêm package).
+
+| ID | Đột biến | Test phải đỏ |
+|---|---|---|
+| M01 | Bỏ khóa quanh refresh | Hai tab → 1 POST |
+| M02 | Bỏ đọc lại session sau khi có khóa | Tab thua không gọi lại |
+| M03 | Luôn gọi refresh dù access token đã đổi | như trên |
+| M04 | Bỏ single-flight trong tab | 5 request → 1 POST |
+| M05 | Thử lại 2 lần sau 401 | Đúng một lần thử lại |
+| M06 | Bỏ cờ `retried` | Không lặp vô hạn |
+| M07 | Interceptor chạy trên `/auth/*` | Sai mật khẩu không gọi refresh |
+| M08 | Coi mọi 401 là cần làm mới | `invalid-credentials` |
+| M09 | Xóa phiên khi refresh 429 | Giữ phiên |
+| M10 | Xóa phiên khi refresh lỗi mạng / 5xx | Giữ phiên |
+| M11 | Không xóa phiên khi `invalid-refresh-token` | Về login |
+| M12 | Bỏ đọc lại sau 401 | Dự phòng, tab khác thắng |
+| M13 | Không lưu refresh token mới | Lần làm mới sau hợp lệ |
+| M14 | Tính hạn bằng `accessTokenExpiresAt` | Đồng hồ máy lệch |
+| M15 | Ngưỡng chủ động thành 0 / vô cực | 61 s / 59 s |
+| M16 | Bỏ listener `storage` | Đăng xuất đa tab |
+| M17 | Không xóa phiên khi R10 lỗi | Đăng xuất offline |
+| M18 | Đăng xuất ngoài khóa | Không đua refresh |
+| M19 | Đổi `user.id` không xóa cache | Đổi tài khoản |
+| M20 | Gửi `Bearer undefined` khi không có phiên | Không có header |
+| M21 | Cho phép URL tuyệt đối | Từ chối |
+| M22 | `redirect` chấp nhận `//evil` | Chống open redirect |
+| M23 | JSON hỏng không bị xóa | `session` |
+| M24 | Lease dự phòng không đọc lại | Fallback |
+| M25 | 403 làm mới nhiều lần | Một lần |
+| M26 | Poller bỏ qua `Retry-After` | Tôn trọng 429 |
+| M27 | Poller chạy khi ẩn | Dừng khi ẩn |
+| M28 | Không nhả khóa khi ẩn | Đại diện chuyển tab |
+| M29 | Guard router bỏ kiểm vai trò | Router |
+| M30 | Gỡ quy tắc cấm `v-html` trong test quét | Test quét có ca đối chứng |
+
+Đột biến nào sống thì báo, kèm lý do; không sửa test cho xanh giả.
+
+### 8.3 Trình duyệt thật (Bước 3b, Playwright + Edge hoặc Chrome, gọi Gateway thật)
+
+| ID | Kiểm | Tiêu chí đạt |
+|---|---|---|
+| B1 | CORS preflight `POST` + `Authorization` + JSON (`read-all`, `/me/password`) | Preflight 204, request thật chạy, JS đọc được |
+| B2 | Preflight `GET` + `Authorization`; `PUT`, `PATCH`, `DELETE` | Như trên |
+| B3 | JS đọc `Retry-After`, `X-Request-Id` ở 401 / 429 | Có giá trị |
+| B4 | **Refresh đa tab**: 2–3 tab, token sắp hết hạn, kích hoạt cùng lúc | Đúng 1 POST refresh (đếm ở tầng route), không tab nào bị đăng xuất |
+| B5 | Đóng tab đang giữ khóa | Tab còn lại vẫn làm mới được |
+| B6 | Web Locks tắt giả lập | Dự phòng chạy trong luồng thường |
+| B7 | Token hết hạn thật (Identity tạm `Jwt__AccessTokenLifetime=00:01:00`, cách trong CLAUDE.md) | Refresh, thử lại một lần |
+| B8 | Dùng lại refresh token cũ | Về `/login`, không treo |
+| B9 | Đăng xuất đa tab; đổi tài khoản giữa các tab | Mọi tab cập nhật; không lộ dữ liệu người trước |
+| B10 | `429 too-many-requests` và `too-many-attempts` | Đếm ngược đúng, không gọi lại sớm |
+| B11 | Thăm dò: đếm yêu cầu trong vài phút với 3 tab | Một tab gọi; ẩn tab thì dừng |
+| B12 | CSP | 0 vi phạm (`securitypolicyviolation`) trên mọi màn hình |
+| B13 | Tile OSM | Có ảnh, Referer được gửi |
+| B14 | a11y thủ công: chỉ bàn phím qua các màn hình chính | Không kẹt focus |
+| B15 | **N4** | Bên dưới |
+
+**N4 (~51 ms khi client ghi header và body thành hai lần TCP): xác nhận hoặc bác bỏ.** Đo bằng `performance.now()` quanh `fetch` trong trang, sau khi preflight đã vào cache; `POST /api/notifications/read-all` có thân so với `GET /api/notifications/unread-count`, xen kẽ, **n = 150 mỗi nhóm**, Edge và Chrome. Đặt tiêu chí trước: chênh trung vị **≥ 30 ms** là xác nhận, **< 10 ms** là bác bỏ, ở giữa thì báo "không kết luận". Không dùng Resource Timing chi tiết vì Gateway không gửi `Timing-Allow-Origin`. Nguyên nhân (giả thuyết Nagle + delayed ACK) không phải mục tiêu; chỉ báo số đo.
+
+Không kiểm được tự động: Firefox, Safari (parse ngày, Web Locks).
+
+---
+
+## 9. Thứ tự commit và các bước kiểm
+
+| Bước | Commit | DỪNG |
+|---|---|---|
+| **2a** | (1) `chore(frontend)`: khung Vite + lockfile (sau khi package được duyệt, đo ổ C); (2) `api/types` + `problem` + fixture; (3) `auth/` + bộ giả + test; (4) `client.ts` + test; thử đột biến M01–M30 | **DỪNG**: số test, kết quả đột biến |
+| **2b** | (5) router, layout, S3; (6) S1 + bản đồ; (7) S2 + biểu đồ; (8) S4; (9) S5 + poller; (10) S6, S7; (11) S8; (12) Dockerfile, nginx, compose, `.env.example` (commit riêng) | **DỪNG**: số test, kích thước bundle |
+| **3a** | Build **chỉ** image frontend; đo ổ C trước / sau; header, CSP, SPA fallback, không root, restart; quét bí mật `dist/` | **DỪNG** |
+| **3b** | B1–B15, kiểm 25 route và tập khóa JSON; dữ liệu `@test.invalid`, hạn mức nâng tạm bằng biến shell | **DỪNG** |
+| **3c** | Kịch bản đầy đủ: đăng ký → đăng nhập → đăng ký vùng → `publish-event` → huy hiệu → hộp thư → đánh dấu đã đọc; bốn database và hàng đợi về baseline, in số dòng trước khi xóa, không TRUNCATE | **DỪNG** |
+| Sau cùng | Cập nhật `CLAUDE.md` (commit riêng) | |
+
+Tuân thủ 13 quy tắc: file tạm chỉ ở `.tmp/` (cả cache npm); cài package phải chờ duyệt danh sách §2.2; không `playwright install`; không chạm `.env`, không `docker compose config`; không push; không sửa Contracts hay service; Docker không `prune`, không `down -v`; thử đột biến §8.2.
+
+---
+
+## 10. Câu hỏi mở
+
+Đánh dấu ★ là 5 câu quan trọng nhất.
+
+| # | Câu hỏi | Đề xuất mặc định |
+|---|---|---|
+| ★ **Q1** | Đề bài / proposal không có trong repo. Phạm vi §1.1 có đủ không? Có cần màn hình mà **backend chưa có API** (cảnh báo đang hoạt động theo vùng, nhật ký raised / resolved, bảng nguồn dữ liệu) không? | Làm đúng §1.1, bỏ các mục đó và nêu trong báo cáo. Cho tôi file đề bài nếu có; nếu rubric bắt buộc thì phải mở việc backend riêng |
+| ★ **Q2** | Duyệt danh sách §2.2 (13 package trực tiếp, ~130 MB)? Chấp nhận 2 advisory moderate chỉ ở dev (`glob`, `minimatch` qua `@vue/test-utils`)? | Duyệt; chấp nhận vì không nằm trong bundle. Không `overrides` sang `glob` 14 (khác major với `^13.0.6` của `js-beautify`) |
+| ★ **Q3** | E2E: có dùng Playwright với Edge / Chrome sẵn trên máy không? | **Có**. Nhiều mục chỉ kiểm được bằng trình duyệt (B1–B15). Không tải trình duyệt riêng |
+| Q4 | Ngôn ngữ giao diện? | **Tiếng Anh** (server trả tiếng Anh; giảng viên UK) |
+| Q5 | Pinia hay composable? | **Composable**; đổi sau rất cục bộ |
+| Q6 | Thư viện bản đồ? | **Leaflet + OSM** |
+| Q7 | Có làm trang admin không? | **Có, tối thiểu, làm cuối** (4 route đã sẵn) |
+| Q8 | Biểu đồ: uPlot hay Chart.js? | **uPlot** (22 KB so với 69 KB). Chọn Chart.js nếu nhóm muốn thư viện quen thuộc hơn |
+| ★ **Q9** | Lưu `ew.session` (có refresh token) trong `localStorage`, chấp nhận rủi ro XSS đã nêu ở §4.1? | **Có**. Thay thế: chỉ trong bộ nhớ, đăng nhập lại mỗi lần tải trang |
+| ★ **Q10** | Ổ C chỉ dư 1,3 GB trên sàn 5 GB. Bạn có muốn tự dọn trước Bước 3a không? | Giữ nguyên, đo từng bước; nếu dưới 5 GB tôi dừng và báo. Nên dọn được ≥ 1 GB thì an toàn hơn |
+| Q11 | Có đăng xuất do không hoạt động không? Tab mở sẽ giữ phiên tới 30 ngày | Không (backend chỉ có trần tuyệt đối) |
+| Q12 | Chia việc giữa 3 thành viên? | **A** (nhạy cảm): `auth/`, `client.ts`, S3, S6–S8. **B**: S1, S2, bản đồ, biểu đồ. **C**: S4, S5, poller. Theo docx 02 (05/11) hai thành viên còn lại chưa bắt đầu và chưa được mời vào repo, nên cần push trước (bạn tự làm) |
+| Q13 | Có thêm ESLint không? | Chưa; dùng `vue-tsc` + test quét mã. Thêm ở Phase 3 nếu nhóm muốn |
+| Q14 | Chính sách version: bản từ 14 ngày tuổi trở lên, ghim chính xác? | **Có** |
+| Q15 | CI: thêm job frontend vào `.github/workflows/ci.yml`? | Để Phase 3 cùng việc sửa CI đang thiếu `postgres` / `rabbitmq` |
+
+---
+
+## 11. Giới hạn đã biết và điều chưa kiểm chứng
+
+**Chỉ dựa vào tài liệu hoặc suy luận, chưa chạy gì:** toàn bộ thiết kế này. Không có dòng mã nào được viết hoặc chạy.
+
+| Mục | Tình trạng |
+|---|---|
+| Web Locks, `BroadcastChannel`, CORS trong trình duyệt thật | **[chưa kiểm]** Backend mới kiểm bằng `curl`; hành vi trình duyệt chỉ là kỳ vọng |
+| `npm ci --ignore-scripts`, cây phụ thuộc thật | **[chưa kiểm]** Số liệu lấy từ registry bằng công cụ tự viết; `npm audit` trên lockfile thật có thể khác |
+| Kích thước mã ứng dụng, ngân sách 80 KB | **[chưa kiểm]** Mới có số của thư viện |
+| Dung lượng Docker §7.4 | **[chưa kiểm]** Ước lượng từ kích thước nén |
+| Leaflet / uPlot dưới CSP chặt; `divIcon` nhận `HTMLElement` | **[chưa kiểm]** |
+| OSM chấp nhận Referer `localhost`; Internet ở phòng lab | **[chưa kiểm]** |
+| Playwright 1.64 với Edge / Chrome 156 | **[chưa kiểm]** |
+| `vue-tsc` 3.3 với TypeScript 6.0.3 | **[chưa kiểm]** Peer `>=5.0.0` cho phép |
+| Firefox, Safari | Không có trên máy; chỉ kiểm được thủ công nếu nhóm có |
+| N4 | Chưa rõ tồn tại trên trình duyệt (§8.3) |
+| Chế độ `Live` của Ingestion qua giao diện | Chưa kiểm (handoff §8); mặc định `Simulated` |
+| Nội dung proposal | Chỉ biết gián tiếp (§0.2) |
+
+**Hạn chế sẵn có của backend mà UI không né được** (chi tiết ở handoff §8):
+
+- Token đã thu hồi còn đọc được thông báo của chính chủ tối đa ~15′30″.
+- Không có push; độ trễ hiển thị thông báo tới 60 s, cộng chu kỳ Ingestion 15 phút.
+- Mất phản hồi của `/auth/refresh` có thể buộc đăng nhập lại (§4.4).
+- `activeAlerts` luôn `null`; hướng gió và điểm cháy là mô phỏng.
+- HTTP thuần ở dev; truy cập qua IP LAN làm mất Web Locks (§4.2).
+- XSS đọc được token (§4.1): đây là rủi ro được chấp nhận có ý thức, không phải đã loại bỏ.
