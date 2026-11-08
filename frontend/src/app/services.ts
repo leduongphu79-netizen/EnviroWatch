@@ -1,6 +1,7 @@
 // Noi duy nhat lap rap cac doi tuong loi. Test goi buildServices voi bo gia.
 import { inject, type InjectionKey } from 'vue';
 import { ApiClient, createTransport } from '../api/client';
+import { EnvironmentalApi } from '../api/environmental';
 import { IdentityApi } from '../api/identity';
 import { ApiError } from '../api/problem';
 import type { LoginRequest } from '../api/types';
@@ -8,6 +9,7 @@ import { systemClock, type Clock } from '../auth/clock';
 import { chooseLockProvider, type LockManagerLike, type LockProvider } from '../auth/locks';
 import { RefreshCoordinator, type Transport } from '../auth/refresh';
 import { SessionStore, UserScope, isTokenResponse, sessionFromTokens, type StorageChange, type StorageLike } from '../auth/session';
+import { Catalog } from '../data/catalog';
 import { RateLimitBlocks } from '../ratelimit/blocks';
 
 export interface Services {
@@ -18,6 +20,8 @@ export interface Services {
   client: ApiClient;
   userScope: UserScope;
   identity: IdentityApi;
+  environmental: EnvironmentalApi;
+  catalog: Catalog;
   signIn(body: LoginRequest): Promise<void>;
   /** Router dang ky sau khi tao, vi client phai co truoc router. */
   setSessionEndedHandler(handler: () => void): void;
@@ -49,6 +53,7 @@ export function buildServices(deps: ServiceDeps): Services {
   });
 
   const identity = new IdentityApi(client);
+  const environmental = new EnvironmentalApi(client);
 
   return {
     clock: deps.clock,
@@ -58,6 +63,8 @@ export function buildServices(deps: ServiceDeps): Services {
     client,
     userScope,
     identity,
+    environmental,
+    catalog: new Catalog(environmental, identity),
     async signIn(body) {
       const tokens = await identity.login(body);
       if (!isTokenResponse(tokens)) {

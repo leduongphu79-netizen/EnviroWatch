@@ -25,7 +25,7 @@ export const RULES: readonly Rule[] = [
   { name: 'fetch outside client', pattern: /\bfetch\s*\(/, allowedIn: ['/src/api/client.ts'] },
   { name: 'refresh path outside refresh', pattern: /(?<!\.)\/auth\/refresh\b/, allowedIn: ['/src/auth/refresh.ts'] },
   { name: 'static style attribute', pattern: /(^|\s)style\s*=\s*"/m, appliesTo: /\.vue$/ },
-  { name: 'vue import in framework-free core', pattern: /from\s+['"]vue['"]/, appliesTo: /^\/src\/(auth|api|ratelimit)\// },
+  { name: 'vue import in framework-free core', pattern: /from\s+['"]vue['"]/, appliesTo: /^\/src\/(auth|api|ratelimit|data|chart|map)\// },
 ];
 
 export function scanSource(file: string, source: string): Violation[] {
