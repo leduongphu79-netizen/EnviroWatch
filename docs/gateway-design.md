@@ -626,3 +626,39 @@ vượt trần; log không có khóa nội bộ, secret, địa chỉ nội bộ
   `af8e791`: đúng 4 file — `InternalApiOptions.cs`, `Hosting/InternalEndpoints.cs`, `Program.cs` (+10 dòng đăng ký / map), `InternalIntrospectionTests.cs`.
 - **TODO cho CLAUDE.md (bước cập nhật cuối):** `UseSerilog` trong Common gán logger tĩnh `Log.Logger`, nên test kiểm log phải chạy riêng (collection
   không song song), nếu không log của host test này chảy vào sink của host khác.
+
+## 18. Kết quả Bước 3a (container thật, 2026-11-08)
+
+Ổ C: 7,6 GB trước build → 7,6 GB sau (build cache Docker 5,597 → 5,658 GB). Image: `envirowatch-gateway` 345 MB, `envirowatch-identity-api` 362 MB.
+Không `down -v` / prune / `docker compose config`; postgres giữ nguyên (cùng container ID, cùng `StartedAt`). `.env`: chỉ kiểm set / not-set.
+Hạn mức: **mặc định** (3a không chạm ngưỡng nào; chế độ nâng cao qua biến shell + 429 mặc định để 3b).
+
+- **(b) Khởi động xấu** (giá trị TẠM, không phải khóa thật; cả khóa JWT lẫn khóa nội bộ bị ghi đè bằng `-e` ở mọi ca): Gateway và Identity, mỗi bên
+  6 ca (JWT rỗng / placeholder / 16 byte; Issuer rỗng; khóa nội bộ yếu; khóa nội bộ = khóa JWT) + Gateway CORS `*` → **13/13**: mã thoát 1, đúng
+  1 dòng FTL nêu tên khóa, 0 stack trace, giá trị 0 lần trong log. Đối chứng khóa tạm tốt: cả hai chạy, 0 FTL. `INTERNAL_API_KEY` rỗng: Gateway chạy,
+  `X-Api-Key` → 503 `service-unavailable`, đúng 1 Warning "disabled"; Identity chạy, endpoint nội bộ → 404.
+- **(c)** postgres (giữ), rabbitmq (`--no-recreate`), identity, environmental, gateway: `/health` 200 cả ba; Gateway log "API key authentication enabled"
+  (khóa nội bộ thật hợp lệ, khác khóa JWT). Queue `environmental-measurement-recorded` = 0 trước khi bật environmental-api.
+- **(d) Allowlist qua 5000:** 21/21 route (24 cặp method) tới đúng đích, đúng mã, log Gateway ghi đúng tên route. 12 đường bị từ chối (health service,
+  `internal`, method sai...) → 404 **cùng hash thân**. Biến thể thô (`curl --path-as-is`) — **Kestrel chuẩn hóa trước routing**: `..` thô và `%2e%2e`
+  đều được giải mã + rút gọn (`regions/../map` → `env-map` 200; `regions/%2e%2e/current` → `/api/environmental/current` → 404); `%2F` giữ nguyên
+  (không tách đoạn) → 404; `//` và `;x=1` → 404; chữ hoa, `/` cuối, `%72egions` → khớp cùng route (đúng endpoint đã khai báo). Không biến thể nào
+  tới được `internal`.
+- **(e) Body 33 KB:** có Content-Length → 413 tại `BodySizeMiddleware` (trước routing, không chuyển tiếp). **Chunked** → 413 `payload-too-large` từ
+  giới hạn Kestrel, NHƯNG YARP đã bắt đầu chuyển tiếp: Identity nhận thân dở dang và ghi một dòng `ERR Unhandled exception ... Unexpected end of request
+  content` (vô hại, client vẫn nhận 413 của Gateway). **Đề xuất (chưa làm, chờ quyết):** đệm thân request tới giới hạn trước khi chuyển tiếp cho các
+  route có thân, để thân quá lớn không bao giờ chạm service.
+- **(f) CORS:** preflight dev origin 204, ACAO đúng origin, không credentials, Max-Age 600, Allow-Headers = `Authorization, Content-Type, X-Request-Id`
+  (không `X-Api-Key` kể cả khi xin); Expose-Headers = `Retry-After, X-Request-Id`; 401 có ACAO; origin lạ không ACAO; `Vary: Origin` ở cả 7 ca.
+- **(g) Header:** không `Server` / `X-Powered-By` ở mọi phản hồi; có `nosniff`, `Referrer-Policy`, `X-Frame-Options`, `X-Request-Id`; CSP ở route proxy
+  (kể cả 401/400 của Gateway trên route đó), không ở 404 đường lạ / `/health`; lỗi Gateway `no-store`.
+- **(h) IP quan sát từ host (Docker Desktop, Windows):** mọi request = `172.18.0.x` (gateway của bridge `172.18.0.0/16`, tức `172.18.0.1`) → mọi client
+  từ host chung MỘT phân vùng IP.
+- **(i) Rò rỉ log** (gateway + identity): access / refresh token, API key và secret, mật khẩu thử đúng / sai, chuỗi đánh dấu trong query, cookie, 3 email
+  đầy đủ, `eyJ`, `Bearer `, IP đầy đủ → **0** ở cả hai. Khóa JWT và `INTERNAL_API_KEY` thật đếm TRONG container từ biến môi trường của nó → **0** ở cả
+  hai. Đối chứng: request id cố ý gửi → 1 dòng trong log Gateway; email đã che → 4 dòng trong log Identity; `ASPNETCORE_URLS` đếm trong container → 1.
+  (Một API key thử được tạo, gọi một lần qua Tầng 2 — 200 — rồi thu hồi; luồng đầy đủ để 3b.)
+- **(j) Dọn:** trước xóa `identity_db`: 3 user `@test.invalid`, 6 refresh token, 2 API key, 0 subscription, 2 dòng throttle (1 của user thử + 1 của
+  `nobody@test.invalid` từ ca đối chứng chunked). `DELETE` có điều kiện trong một transaction (bảng con `ON DELETE CASCADE`) → 0. Đếm 4 database trước /
+  sau **giống hệt**. Dừng gateway / identity / environmental / rabbitmq (rabbitmq vốn đang dừng); postgres giữ nguyên. Queue `notification-alerts_error`
+  vẫn có 1 message cũ có từ trước (không đụng). `.tmp/` đã xóa.
