@@ -213,7 +213,10 @@ request ─▶ RequestId ─▶ xóa header nội bộ ─▶ CORS ─▶ [L1 fl
   token sang cookie thì bật credentials với danh sách origin tường minh, không bao giờ `*`.)
 - Phương thức: `GET, POST, PUT, PATCH, DELETE`. Header cho phép: `Authorization`, `Content-Type`, `X-Request-Id`. **Không** cho `X-Api-Key` từ trình
   duyệt: API key là bí mật phía server của developer; cho phép CORS là khuyến khích nhúng key vào JavaScript công khai. Câu hỏi 9.
-- `ExposedHeaders`: `Retry-After`, `X-Request-Id`. `PreflightMaxAge`: 10 phút. `Vary: Origin` (framework tự thêm).
+- `ExposedHeaders`: `Retry-After`, `X-Request-Id`. `PreflightMaxAge`: 10 phút. `Vary: Origin`: Gateway **tự thêm tường minh cho mọi phản hồi**
+  (kể cả preflight, 401 / 404 / 429 do Gateway sinh, khi origin không khớp và khi không có Origin), giữ `Vary` sẵn có của service, không nhân
+  đôi. Lý do: framework CORS **không** thêm `Vary: Origin` khi chỉ có một origin cho phép (đã kiểm ở Bước 2); thiếu nó, một cache dùng chung có
+  thể trả phản hồi của origin này cho origin khác.
 - CORS chạy **trước** rate limit / xác thực, để 401 / 429 vẫn mang `Access-Control-Allow-Origin` (Vue đọc được `Retry-After`). Preflight không bị
   xác thực, không chuyển tiếp, chỉ tính vào L1.
 - Origin lạ: preflight trả 204 **không** có `Access-Control-Allow-*` (trình duyệt chặn); request thường vẫn được xử lý nhưng không có header CORS.
@@ -545,7 +548,8 @@ thay thế, IP client đặt bằng `IStartupFilter` chỉ có trong test, đồ
   IP quan sát được từ host trên Docker Desktop.
 
 **Phát hiện / khác thiết kế:**
-- `Vary: Origin`: framework CORS **không** tự thêm khi chỉ có một origin (§5 viết sai). Không ảnh hưởng an toàn (trình duyệt vẫn kiểm ACAO); ghi lại.
+- `Vary: Origin`: framework CORS **không** tự thêm khi chỉ có một origin (bản đầu của §5 viết sai). **Đã sửa sau khi duyệt Bước 2:** Gateway thêm
+  tường minh cho mọi phản hồi (§5); 11 ca test, đột biến bỏ header → 11/11 đỏ.
 - `UseSerilog` (Common) mặc định gán logger tĩnh `Log.Logger`: nhiều host test chạy song song làm log của host này chảy vào sink của host khác (đã
   thấy thật). Production một host / tiến trình nên không bị. `LeakTests` chạy trong collection không song song. Không sửa Common.
 - Lỗi do Gateway sinh có mã `invalid-credential-headers` (400, hai `X-Api-Key`) — thêm so với danh sách §7.
@@ -608,3 +612,17 @@ vượt trần; log không có khóa nội bộ, secret, địa chỉ nội bộ
 | G15–G17 | bỏ kiểm khóa nội bộ yếu / trùng JWT (Gateway); log khóa nội bộ | đỏ |
 | I1, I3–I8 | Identity bỏ kiểm khóa; map dưới `/api/v1`; map khi chưa cấu hình; cho trùng khóa JWT; bỏ kiểm khóa yếu; `inactive` kèm lý do; tra store trước khi kiểm khóa | đỏ |
 | **I2** | Identity so khóa nội bộ bằng `==` thay `FixedTimeEquals` | **sống — tương đương về chức năng:** chỉ khác rò rỉ thời gian, không đo được bằng test tất định. Giữ bằng review + chú thích trong code |
+
+## 17. Sau duyệt Bước 2 (2026-11-08)
+
+- **Đột biến còn sống — chủ dự án chấp nhận là TƯƠNG ĐƯƠNG về chức năng:**
+  - **M43** (Gateway, bỏ `origin.Contains('*')`): origin `*` / `http://*.example.org` vẫn bị `Uri.TryCreate` (host không hợp lệ) loại trước.
+  - **M45** (Gateway, chỉ bỏ xóa `Server` ở `SecurityHeadersMiddleware`): transform YARP vẫn xóa; bỏ cả hai lớp (M46) thì đỏ.
+  - **I2** (Identity, endpoint introspect so khóa nội bộ bằng `==` thay `FixedTimeEquals`): cùng kết quả đúng / sai; chỉ khác rò rỉ thời gian,
+    không đo được bằng test tất định. Code hiện băm SHA-256 cả hai phía rồi so `FixedTimeEquals` (độ dài cố định 32 byte) — giữ bằng review.
+- **`Vary: Origin`** tường minh (§5), commit riêng.
+- **Kiểm phạm vi:** `git diff --stat 2b6e486..HEAD` (commit ngay trước công việc Gateway) trên `src/BuildingBlocks`, Alert, Ingestion, Notification,
+  Environmental: **rỗng**. (Từ `c53a4b4` thì có diff, nhưng đó là 6 commit Environmental Phase 1 / `chore(deps)` đã duyệt trước Gateway.) Identity từ
+  `af8e791`: đúng 4 file — `InternalApiOptions.cs`, `Hosting/InternalEndpoints.cs`, `Program.cs` (+10 dòng đăng ký / map), `InternalIntrospectionTests.cs`.
+- **TODO cho CLAUDE.md (bước cập nhật cuối):** `UseSerilog` trong Common gán logger tĩnh `Log.Logger`, nên test kiểm log phải chạy riêng (collection
+  không song song), nếu không log của host test này chảy vào sink của host khác.

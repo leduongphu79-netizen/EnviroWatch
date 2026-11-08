@@ -157,6 +157,24 @@ public sealed class SecurityHeadersMiddleware
 {
     public const string ContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'";
 
+    /// <summary>
+    /// <c>Vary: Origin</c> TƯỜNG MINH cho MỌI phản hồi (design §5): CORS chạy cho mọi request, nên phản hồi có hay không có
+    /// <c>Access-Control-Allow-Origin</c> tùy theo Origin của request — kể cả khi chỉ có một origin cho phép (framework KHÔNG tự thêm trong
+    /// trường hợp đó), khi origin không khớp, và khi không có Origin. Thiếu Vary, một cache dùng chung có thể trả phản hồi của origin này cho
+    /// origin khác. Giữ các giá trị Vary sẵn có (ví dụ <c>Accept-Encoding</c> của service), không nhân đôi.
+    /// </summary>
+    public static void AddVaryOrigin(IHeaderDictionary headers)
+    {
+        var existing = headers.Vary.SelectMany(v => (v ?? string.Empty).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).ToList();
+        if (existing.Contains("*") || existing.Contains("Origin", StringComparer.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        existing.Add("Origin");
+        headers.Vary = string.Join(", ", existing);
+    }
+
     private readonly RequestDelegate _next;
 
     public SecurityHeadersMiddleware(RequestDelegate next)
@@ -176,6 +194,8 @@ public sealed class SecurityHeadersMiddleware
             {
                 h.ContentSecurityPolicy = ContentSecurityPolicy;
             }
+
+            AddVaryOrigin(h);
 
             // Lớp cuối: dù service hay transform nào lọt, phản hồi ra ngoài không mang tên / phiên bản máy chủ.
             h.Remove("Server");

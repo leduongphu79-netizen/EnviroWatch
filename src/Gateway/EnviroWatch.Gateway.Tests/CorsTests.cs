@@ -125,6 +125,72 @@ public class CorsTests : IClassFixture<CorsTests.Fixture>
         Assert.NotNull(Header(blocked, "Retry-After"));
     }
 
+    // ---------- Vary: Origin tường minh (framework không tự thêm khi chỉ có một origin) ----------
+
+    private static void AssertVaryOriginOnce(HttpResponseMessage response)
+    {
+        var vary = response.Headers.Vary.SelectMany(v => v.Split(',', StringSplitOptions.TrimEntries)).ToList();
+        Assert.Single(vary, v => string.Equals(v, "Origin", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData("/api/environmental/map", TestData.DevOrigin)]
+    [InlineData("/api/environmental/map", "http://evil.example")]
+    [InlineData("/api/environmental/map", null)]
+    [InlineData("/api/identity/me", TestData.DevOrigin)]   // 401 của Gateway
+    [InlineData("/api/identity/me", null)]
+    [InlineData("/nope", "http://evil.example")]           // 404 của Gateway
+    [InlineData("/health", null)]
+    public async Task Every_response_varies_on_origin_whatever_the_origin(string path, string? origin)
+    {
+        var request = HttpExtensions.Request(HttpMethod.Get, path);
+        if (origin is not null)
+        {
+            request.Headers.TryAddWithoutValidation("Origin", origin);
+        }
+
+        AssertVaryOriginOnce(await _f.Factory.Client().SendAsync(request));
+    }
+
+    [Theory]
+    [InlineData(TestData.DevOrigin)]
+    [InlineData("http://evil.example")]
+    public async Task Preflight_varies_on_origin(string origin) =>
+        AssertVaryOriginOnce(await _f.Factory.Client().SendAsync(Preflight("/api/environmental/map", origin, "GET", "content-type")));
+
+    [Fact]
+    public async Task Vary_from_the_service_is_kept_and_origin_is_added_once()
+    {
+        using var f = new GatewayFactory();
+        f.Stub.Respond = (_, _) =>
+        {
+            var r = StubDestination.DefaultResponse();
+            r.Headers.Vary.Add("Accept-Encoding");
+            return Task.FromResult(r);
+        };
+        var request = HttpExtensions.Request(HttpMethod.Get, "/api/environmental/map");
+        request.Headers.TryAddWithoutValidation("Origin", TestData.DevOrigin);
+        var response = await f.Client().SendAsync(request);
+
+        AssertVaryOriginOnce(response);
+        Assert.Contains("Accept-Encoding", response.Headers.Vary);
+    }
+
+    [Fact]
+    public async Task Flood_429_varies_on_origin()
+    {
+        using var f = new GatewayFactory(new[] { "DataAnonymous", "DataUser", "DataDeveloper", "AuthStrict", "AuthToken", "Account", "Introspect" }
+            .ToDictionary(k => "Gateway:RateLimiting:" + k, _ => (string?)"1")
+            .Append(new KeyValuePair<string, string?>("Gateway:RateLimiting:Flood", "2"))
+            .ToDictionary());
+        var client = f.Client();
+        await client.Get("/health");
+        await client.Get("/health");
+        var blocked = await client.Get("/health");
+        Assert.Equal(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+        AssertVaryOriginOnce(blocked);
+    }
+
     [Fact]
     public async Task Production_default_allows_no_origin()
     {
