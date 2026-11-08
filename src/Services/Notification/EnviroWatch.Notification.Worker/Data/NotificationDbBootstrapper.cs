@@ -33,6 +33,13 @@ public static class NotificationDbBootstrapper
         CREATE INDEX IF NOT EXISTS ix_subscriptions_region
           ON subscriptions (region_id) WHERE enabled;
 
+        -- Version đã áp của mỗi người dùng. Không để trên subscriptions: danh sách rỗng thì không còn dòng nào giữ version.
+        CREATE TABLE IF NOT EXISTS subscription_sync_state (
+          user_id    uuid        PRIMARY KEY,
+          version    bigint      NOT NULL,
+          updated_at timestamptz NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS notifications (
           id                uuid        PRIMARY KEY,
           user_id           uuid        NOT NULL,

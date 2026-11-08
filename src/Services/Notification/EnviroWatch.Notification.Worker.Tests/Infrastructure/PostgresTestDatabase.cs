@@ -66,7 +66,7 @@ public sealed class PostgresTestDatabase : IAsyncLifetime
     /// <summary>Xóa dữ liệu giữa các test và nạp lại người đăng ký mẫu.</summary>
     public async Task ResetAsync(IEnumerable<Subscription>? subscriptions = null)
     {
-        await ExecAsync("TRUNCATE notification_deliveries, notifications, subscriptions CASCADE");
+        await ExecAsync("TRUNCATE notification_deliveries, notifications, subscriptions, subscription_sync_state CASCADE");
         foreach (var s in subscriptions ?? TestData.All)
         {
             await using var cmd = DataSource.CreateCommand(
