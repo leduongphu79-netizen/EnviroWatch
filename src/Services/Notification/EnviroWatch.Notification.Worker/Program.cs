@@ -1,4 +1,6 @@
+using EnviroWatch.Common.Health;
 using EnviroWatch.Common.Logging;
+using EnviroWatch.Common.Middleware;
 using EnviroWatch.Notification.Worker;
 using EnviroWatch.Notification.Worker.Data;
 using EnviroWatch.Notification.Worker.Domain;
@@ -11,8 +13,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Npgsql;
 
-var builder = Host.CreateApplicationBuilder(args);
+// WebApplication thay Generic Host (docs/notification-api-design.md §5.1): hosted service của ứng dụng vẫn start theo thứ tự đăng ký, Kestrel start sau cùng.
+var builder = WebApplication.CreateBuilder(args);
 builder.UseEnviroWatchSerilog();
+builder.WebHost.ConfigureKestrel(kestrel => kestrel.AddServerHeader = false);
 
 var connectionString = builder.Configuration.GetConnectionString("Default")
     ?? "Host=localhost;Port=5432;Database=notification_db;Username=postgres;Password=postgres";
@@ -56,7 +60,10 @@ builder.Services.AddMassTransit(x =>
         var user = builder.Configuration["RabbitMq:Username"] ?? "guest";
         var pass = builder.Configuration["RabbitMq:Password"] ?? "guest";
 
-        cfg.Host(rhost, "/", h =>
+        // Mặc định "/"; khóa này để test tiến trình thật chạy trên vhost RIÊNG (bài học N17), production không đặt.
+        var vhost = builder.Configuration["RabbitMq:VirtualHost"] ?? "/";
+
+        cfg.Host(rhost, vhost, h =>
         {
             h.Username(user);
             h.Password(pass);
@@ -67,21 +74,23 @@ builder.Services.AddMassTransit(x =>
     });
 });
 
-var host = builder.Build();
+builder.Services.AddEnviroWatchHealthChecks();
+
+var app = builder.Build();
 
 // Kiểm cấu hình trước mọi thứ khác: lỗi thành đúng MỘT dòng log nêu tên khóa + lý do rồi thoát mã 1, thay vì stack trace kép (cùng cách với Identity).
 try
 {
-    host.Services.GetRequiredService<IStartupValidator>().Validate();
+    app.Services.GetRequiredService<IStartupValidator>().Validate();
 }
 catch (OptionsValidationException ex)
 {
-    host.Services.GetRequiredService<ILogger<Program>>().LogCritical("Startup refused, invalid configuration: {Reason}", string.Join(" | ", ex.Failures));
+    app.Services.GetRequiredService<ILogger<Program>>().LogCritical("Startup refused, invalid configuration: {Reason}", string.Join(" | ", ex.Failures));
     Environment.ExitCode = 1;
     return;
 }
 
-using (var scope = host.Services.CreateScope())
+using (var scope = app.Services.CreateScope())
 {
     var services = scope.ServiceProvider;
     var log = services.GetRequiredService<ILogger<Program>>();
@@ -111,4 +120,10 @@ using (var scope = host.Services.CreateScope())
         options.EmailCooldown, options.Delivery.MaxAttempts, options.Delivery.MaxAge, options.RetrySweep.Interval);
 }
 
-await host.RunAsync();
+app.UseEnviroWatchExceptionHandler();
+app.MapEnviroWatchHealth();
+app.MapGet("/", () => Results.Ok(new { service = "notification", status = "alive" }));
+
+await app.RunAsync();
+
+public partial class Program;
