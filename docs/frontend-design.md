@@ -1,6 +1,6 @@
 # EnviroWatch — Thiết kế Frontend Vue 3 + Vite
 
-Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; đang làm Bước 2a.
+Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), chờ duyệt trước 2b.
 Nguồn sự thật về API: `docs/frontend-handoff.md`; tài liệu này không lặp lại hợp đồng API, chỉ dẫn chiếu theo số route (R1–R25) và số mục.
 
 | Nhãn | Nghĩa |
@@ -726,3 +726,107 @@ Thêm ba chỉnh sửa: (a) CSP làm hỏng Leaflet / uPlot ở B12 thì DỪNG 
 - `activeAlerts` luôn `null`; hướng gió và điểm cháy là mô phỏng.
 - HTTP thuần ở dev; truy cập qua IP LAN làm mất Web Locks (§4.2).
 - XSS đọc được token (§4.1): đây là rủi ro được chấp nhận có ý thức, không phải đã loại bỏ.
+
+---
+
+## 12. Kết quả Bước 2a (2026-11-09)
+
+Chỉ phần lõi: khung dự án, kiểu API, xác thực, client. Chưa có màn hình, router, Docker. **Chưa chạy trên trình duyệt thật.**
+
+### 12.1 Commit
+
+| Commit | Nội dung |
+|---|---|
+| `2a47565` | Ghi quyết định đã chốt vào §10 và 3 chỉnh sửa |
+| `069bc05` | Khung Vite + TS strict + lockfile |
+| `7c6d6d9` | `.dockerignore` loại `.env`, `**/.env` |
+| `0231576` | `api/types.ts`, `problem.ts`, `problemMessages.ts`, fixture |
+| `42f5787` | `auth/` + bộ giả |
+| `baf9866` | `api/client.ts`, `ratelimit/blocks.ts`, test quét mã nguồn |
+| `a724df7` | Sửa lỗi và thêm test do thử đột biến phát hiện |
+
+### 12.2 Test
+
+**278 test, 9 file, tất cả xanh**; `vue-tsc` và `vite build` xanh.
+
+| File | Số test | | File | Số test |
+|---|---|---|---|---|
+| `client.test.ts` | 57 | | `session.test.ts` | 37 |
+| `problem.test.ts` | 43 | | `sourceScan.test.ts` | 24 |
+| `refresh.test.ts` | 41 | | `locks.test.ts` | 20 |
+| `redirect.test.ts` | 37 | | `blocks.test.ts` | 15 |
+| | | | `project.test.ts` | 4 |
+
+`problem.test.ts` đối chiếu `problemMessages` với **Phụ lục A của handoff và với mã lỗi trong 4 file C#** (13 + 29 + 4 + 7 mã).
+
+Các nhóm test ở §8.1 **chưa làm vì mã thuộc 2b**: `poller`, Router, Thành phần, Bản đồ / biểu đồ.
+
+### 12.3 npm audit thật so với dự đoán (§2.2)
+
+| Hạng mục | Dự đoán | Thật |
+|---|---|---|
+| `npm audit --omit=dev` | 0 | **0** |
+| `npm audit` đầy đủ | 2 moderate | **5 moderate, 0 high, 0 critical** |
+| 13 package trực tiếp | đúng bản §2.2 | **khớp cả 13** |
+| Package runtime | 27 | 28 |
+| Package cài trên máy (`npm ls --all`) | ~130 | **128** |
+| Mục trong lockfile | — | 153 (gồm binary của nền tảng khác, không cài) |
+| Install script | 0 | 0 trên máy này (`fsevents` có script nhưng chỉ cho macOS, không cài) |
+| `node_modules` | ~130 MB | 139 MB |
+| Cache npm | ~60 MB | **222 MB** (đã xóa) |
+
+**Lệch 2 → 5 chỉ là cách đếm:** vẫn đúng 2 advisory đã dự đoán (GHSA-3g3m-2fjr-6pw4 `glob`, GHSA-g3hv-75wg-m249 `minimatch`); npm đếm thêm các package nằm trên đường phụ thuộc (`@vue/test-utils`, `js-beautify`, `editorconfig`). Không chạm điều kiện DỪNG: runtime sạch, không có High, không lệch version. Bản sửa npm đề xuất là hạ `@vue/test-utils` xuống 2.4.11, nằm ngoài danh sách đã duyệt nên không làm.
+
+Ổ C: 6,3 GB trước khi cài → 5,9 GB sau khi cài → **6,1 GB** sau khi xóa cache.
+
+### 12.4 Thử đột biến (§8.2)
+
+Làm tay bằng script: sửa tạm, chạy toàn bộ test, khôi phục. SHA-256 của 25 file trong `src/` và `tests/` trước và sau: **không đổi**.
+
+| | Số đột biến | Đỏ | Sống |
+|---|---|---|---|
+| Danh sách §8.2 đã chạy (M01–M25, M30, gồm các biến thể a, b, c...) | 39 | 38 | 1 |
+| Bổ sung cho phần đã viết (C01–C30) | 30 | 30 | 0 |
+| **Tổng** | **69** | **68** | **1** |
+
+**Sống: M22b** (bỏ `url.origin !== BASE` trong `safeRedirect`). **Tương đương, có chứng minh:** tới dòng đó, chuỗi đã bắt đầu bằng đúng một `/`, không có `\` hay ký tự điều khiển; theo chuẩn URL, đường dẫn như vậy luôn giữ origin của base, nên điều kiện không thể đúng. Là lớp phòng thủ dư; bỏ cả lớp này lẫn kiểm `//` (M22) thì test đỏ.
+
+**M26–M29 chưa chạy được:** ba cái là của poller, một cái của router, mã đều thuộc 2b và **phải chạy ở 2b**. Phần tương ứng đã có ở client: C01 (bỏ qua `Retry-After`) đỏ.
+
+Lần chạy đầu có 5 đột biến sống; xử lý:
+
+| Đột biến | Kết luận | Xử lý |
+|---|---|---|
+| **C25** | **Lỗi thật** | Trần 1 giờ chỉ áp lúc đọc, nên `ew.blockedUntil` bị sửa thành quá xa thì bị chặn mãi mãi. Giá trị quá xa nay bị bỏ qua |
+| M04 | Thiếu test | Khi refresh thành công, khóa + đọc lại đã đủ; khác biệt chỉ lộ khi **thất bại**: 5 lời gọi tạo 5 POST. Đã thêm ca này |
+| M15b | Thiếu test | Thêm test: token còn hạn thì không lấy khóa |
+| M22a | Thiếu test | Thêm ca `//envirowatch.invalid/x` |
+| M22b | Tương đương | Như trên |
+
+### 12.5 Lỗi thật test đã bắt được
+
+1. **Open redirect:** `/.//evil.example` và `/a/..//evil.example` qua được bản đầu của `safeRedirect`, vì sau chuẩn hóa `pathname` thành `//evil.example`. Đã sửa, kiểm **sau** chuẩn hóa.
+2. **Chặn vĩnh viễn** do giá trị `ew.blockedUntil` bị sửa (C25 ở trên).
+
+### 12.6 Khác với thiết kế
+
+| Mục | Khác gì | Lý do |
+|---|---|---|
+| `auth/clock.ts` | Thêm file | Để test nhiều tab bằng đồng hồ giả |
+| `auth/useSession.ts` | Dời sang 2b | Bọc Vue, chưa có màn hình dùng |
+| §4.3 | Làm mới chủ động thất bại mà token còn hạn thì **vẫn gửi** bằng token hiện tại; đã hết hạn thì báo lỗi, không gửi | Thiết kế chưa nói rõ |
+| §5.3 | `too-many-attempts` **không** chặn cả scope | Đó là khóa theo email; email khác vẫn đăng nhập được |
+| §4.4 | Trên route công khai, `SessionEnded` cũng ném ra (không tự gửi lại ẩn danh) | Phiên đã xóa nên view gọi lại sẽ là ẩn danh; 2b quyết định có về `/login` không |
+| §8.1 | Quy tắc `/auth/refresh` bỏ qua đường import `../auth/refresh` | Lúc đầu báo nhầm chính dòng import |
+
+Các điểm **[chưa kiểm]** ở §11 nay đã rõ: `vue-tsc` 3.3 chạy được với TypeScript 6.0.3; cài bằng `--ignore-scripts` chạy được.
+
+### 12.7 Chưa kiểm chứng
+
+- **Toàn bộ hành vi trình duyệt thật** (Web Locks, `BroadcastChannel`, CORS): các test dùng bộ giả.
+- **`FakeIdentity` mô phỏng theo handoff §2.3, chưa đối chiếu lại với service thật**; làm ở Bước 3b.
+- `FakeBroadcastChannel` mới có test của chính nó; poller dùng ở 2b.
+- `npm ci` chưa chạy lần nào (mới `npm install`); chạy ở Bước 3a.
+- Phương án dự phòng lease chỉ kiểm được bằng cách ép xen kẽ trong test; trên trình duyệt thật vẫn có thể đụng độ (§4.2).
+
+**Sự cố quy trình:** 6 lệnh `npm run` đầu chạy thiếu `npm_config_cache`, nên npm ghi 6 file log (không có bí mật) vào `%LocalAppData%\npm-cache\_logs`, trái quy tắc 1. Đã xóa đúng 6 file đó, các lệnh sau đều đặt biến này.
