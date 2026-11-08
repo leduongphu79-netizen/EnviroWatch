@@ -517,6 +517,8 @@ Alert, Ingestion, Environmental: không sửa, test của chúng **không chạy
 - I16 (bỏ `PublishTimeout`) đỏ theo cách treo: `Hanging_broker_...` chờ vô hạn, phép thử cắt ở 420 s.
 - **N22 sống** (`LastIndexOf('@')` → `IndexOf('@')` trong `RecipientDomainPolicy`). Tương đương ở đường chạy thật: hai hàm chỉ khác nhau khi địa chỉ có từ hai `@`, mà `MimeMessageFactory` đã từ chối địa chỉ đó bằng `IsValidEmail` trước khi hỏi allowlist. Test `Domain_is_taken_after_the_last_at_sign` vì vậy không phân biệt được hai cách và tên của nó nói quá điều nó chứng minh.
 
+**Sự cố cô lập trong lúc thử đột biến:** test `Real_process_refuses_to_start_with_wildcard_on_a_real_smtp` ban đầu không đặt chuỗi kết nối riêng. Đột biến N17 tắt validator nên worker khởi động thật bằng `appsettings.json`, chạy 60 giây trên `notification_db` và vhost `/`. Hậu quả: 3 dòng seed thành `enabled=false` (17:50:16 giờ máy), bảng `subscription_sync_state` rỗng được tạo, queue durable `notification-user-subscriptions` + exchange + binding được tạo. Không có mail, không có dữ liệu `notifications`; `identity_db` không đổi. Test đã sửa để trỏ vào DB và broker không tồn tại; chạy lại N17 đỏ sau 9 giây và không chạm dịch vụ thật. Phần trạng thái đã đổi chờ chủ dự án quyết trước Bước 3.
+
 **Khác bản nháp:**
 
 - §2.1 nói snapshot lỗi dựng thì bỏ qua và đi tiếp: **không cài**, vì không có đường nào làm `SnapshotFactory` ném lỗi. Hệ quả: giới hạn "snapshot hỏng chặn hàng đợi" ở §11 không còn áp dụng theo hướng đó.

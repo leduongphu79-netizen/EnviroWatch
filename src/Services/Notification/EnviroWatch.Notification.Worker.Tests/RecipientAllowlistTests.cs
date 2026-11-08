@@ -192,6 +192,10 @@ public class RecipientAllowlistTests
         start.Environment["Smtp__Host"] = "smtp.example.org";
         start.Environment["Notification__Recipients__AllowedDomains"] = "*";
 
+        // Trỏ vào nơi không tồn tại: nếu validator hỏng và tiến trình đi tiếp, nó không được chạm notification_db / vhost "/" của máy dev.
+        start.Environment["ConnectionStrings__Default"] = "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=1";
+        start.Environment["RabbitMq__Host"] = "rabbit.invalid";
+
         using var process = Process.Start(start)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
