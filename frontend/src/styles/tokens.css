@@ -1,0 +1,16 @@
+/* Mau giao dien lay tu prototype/public/index.html. Mau muc do (category) do server cap, khong dat o day. */
+:root {
+  --ink: #1b2a3a;
+  --muted: #5f6b7a;
+  --line: #dde3ea;
+  --bg: #f4f7fa;
+  --card: #ffffff;
+  --brand: #1f3864;
+  --on-brand: #ffffff;
+  --warn-bg: #fff4e5;
+  --warn-ink: #7a4100;
+  --error: #b71c1c;
+  --radius: 8px;
+  --gap: 12px;
+  --focus: #2962ff;
+}
