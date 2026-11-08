@@ -1,6 +1,6 @@
 # EnviroWatch — Thiết kế Frontend Vue 3 + Vite
 
-Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), chờ duyệt trước 2b.
+Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), chờ duyệt trước 2b-2.
 Nguồn sự thật về API: `docs/frontend-handoff.md`; tài liệu này không lặp lại hợp đồng API, chỉ dẫn chiếu theo số route (R1–R25) và số mục.
 
 | Nhãn | Nghĩa |
@@ -830,3 +830,97 @@ Các điểm **[chưa kiểm]** ở §11 nay đã rõ: `vue-tsc` 3.3 chạy đư
 - Phương án dự phòng lease chỉ kiểm được bằng cách ép xen kẽ trong test; trên trình duyệt thật vẫn có thể đụng độ (§4.2).
 
 **Sự cố quy trình:** 6 lệnh `npm run` đầu chạy thiếu `npm_config_cache`, nên npm ghi 6 file log (không có bí mật) vào `%LocalAppData%\npm-cache\_logs`, trái quy tắc 1. Đã xóa đúng 6 file đó, các lệnh sau đều đặt biến này.
+
+---
+
+## 13. Kết quả Bước 2b-1 (2026-11-09)
+
+S1, S2, S3, router, layout, lớp dữ liệu dùng chung. Chưa có S4–S8, poller thông báo, Docker. **Vẫn chưa chạy trên trình duyệt thật.**
+
+### 13.1 Đầu bước
+
+| Kiểm tra | Kết quả |
+|---|---|
+| `npm ci --ignore-scripts` | Chạy được, **128 package**, SHA-256 `package-lock.json` không đổi. Ổ C 6,1 GB trước và sau |
+| Advisory thật (`npm audit --json`) | Đúng 2 ID: **GHSA-3g3m-2fjr-6pw4** (`glob`, 13.0.7) và **GHSA-g3hv-75wg-m249** (`minimatch`, 10.2.6); 5 mục moderate là 2 advisory này + 3 package trên đường phụ thuộc `@vue/test-utils` → `js-beautify` → (`glob`, `editorconfig`); cả 5 `dev=true`. `--omit=dev`: 0 |
+| Test `safeRedirect` | Thiếu `/%2f/evil`; đã thêm cùng `/\evil`, `/\t/evil`, `///evil`, `/.//evil`, ký tự điều khiển, `/%2e%2e//evil`, `/%2e%2e/login`. Mã nay chặn `%2f` và `%5c` trong đường dẫn |
+
+### 13.2 Commit
+
+| Commit | Nội dung |
+|---|---|
+| `0b72c55` | `safeRedirect` chặn `/`, `\` mã hóa; thêm ca |
+| `f6b546a` | Router, guard, layout, skip link, focus `<h1>`, 4 trang 404 / lỗi / phiên kết thúc / không đủ quyền, `tokens.css` |
+| `6e76d8c` | S3 đăng nhập, đăng ký |
+| `e14ccb8` | Lớp dữ liệu: catalog, `VisiblePoller`, băng dữ liệu cũ |
+| `b43dc04` | S1 bản đồ, xếp hạng |
+| `0aa81a1` | S2 chi tiết vùng, `MetricCard`, biểu đồ |
+| `096069f` | Test bổ sung từ thử đột biến |
+
+### 13.3 Test
+
+**552 test, 19 file, tất cả xanh** (278 ở 2a, thêm 274); `vue-tsc` và `vite build` xanh.
+
+Leaflet 1.9.4 **thật** chạy trong jsdom: test xác nhận `divIcon` nhận `HTMLElement` và gắn đúng node đó, `bindPopup` nhận `HTMLElement`, còn chuỗi thì thành markup thật (đó là lý do cấm chuỗi). Điểm **[chưa kiểm]** ở §6.2 nay đã rõ.
+
+Tên vùng chứa `<img onerror>` ra văn bản ở popup, thuộc tính `title` của marker, danh sách xếp hạng, thẻ metric, popup điểm cháy.
+
+### 13.4 Thử đột biến
+
+SHA-256 của 79 file trong `src/` và `tests/` trước và sau: **không đổi**.
+
+| | Số đột biến | Đỏ | Sống |
+|---|---|---|---|
+| M29 + N01–N90 | **91** | **91** | **0** |
+
+Gồm mọi đột biến yêu cầu: bỏ requiresAuth, bỏ kiểm vai trò, bỏ chèn null, đổi 1,5×bucket, bỏ chọn màu chữ, `textContent` → `innerHTML`, bỏ lọc `aqi` null, đổi chiều sắp xếp, bỏ dừng khi `hidden`, bỏ hủy `AbortSignal` khi đổi route.
+
+Lần chạy đầu có 6 sống, **đều do thiếu test** (không có cái nào tương đương), đã thêm test rồi chạy lại toàn bộ:
+
+| Đột biến | Vấn đề | Test thêm |
+|---|---|---|
+| N06 cướp focus ở lần tải đầu | Test cũ gắn app sau điều hướng đầu, nên không có `<h1>` để cướp; và vị trí khởi tạo của router là `/` | Gắn app trước, vào thẳng `/other` |
+| N11 phản ứng sự kiện của chính tab | Chưa kiểm | Đăng xuất / đổi người ở chính tab không điều hướng, không tải lại |
+| N26 `Retry-After` thiếu | Trùng với chu kỳ 60 s | Chu kỳ 10 s, 429 không header vẫn chờ 60 s |
+| N27 lên lịch khi đang ẩn | Chỉ lộ khi tab ẩn mà không có sự kiện | Đặt ẩn không phát sự kiện |
+| N30 chồng request | Sự kiện đến giữa lúc tải chậm | Như mô tả |
+| N82 `signIn` không kiểm hình dạng | Phản hồi thiếu hẳn `user` tình cờ gây lỗi khác | Phản hồi thiếu một phần |
+
+**M26–M28 (poller thông báo) vẫn chưa chạy:** mã thuộc 2b-2. `VisiblePoller` ở đây là poller dữ liệu môi trường, đã có các đột biến riêng (N22–N30).
+
+### 13.5 Bundle (sau `vite build`)
+
+| Chunk | min | gzip |
+|---|---|---|
+| **JS ban đầu** (`index-*.js`, script duy nhất trong `index.html`) | 117,30 KB | **44,08 KB** |
+| Leaflet (`RegionMap-*.js`) | 149,50 KB | 43,64 KB |
+| uPlot (`TrendChart-*.js`) | 52,09 KB | 22,78 KB |
+| `RegionView` | 7,73 KB | 3,23 KB |
+| `MapView` | 4,39 KB | 1,99 KB |
+| `ProblemMessage` (dùng chung) | 3,88 KB | 1,64 KB |
+| `RegisterView` / `LoginView` / `usePolledResource` / `authForm` | 2,4–2,9 KB | 1,2–1,3 KB mỗi cái |
+
+**Ngân sách JS ban đầu ≤ 80 KB gzip: đạt (44,08 KB).** Trang `/` tải thêm khoảng 49 KB gzip (`MapView`, `usePolledResource`, `ProblemMessage`, Leaflet); trang vùng khoảng 29 KB. Quét `dist/` không có `JWT_`, `INTERNAL_API`, `WAQI`, `ewr_`, `ewk_`.
+
+### 13.6 Khác với thiết kế
+
+| Mục | Khác gì | Lý do |
+|---|---|---|
+| §3.1 | `useSession.ts` nằm ở `composables/`, không ở `auth/` | Thiết kế tự mâu thuẫn: §3.1 cấm `auth/` import Vue |
+| §4.4 | Phiên hết trên trang cần đăng nhập → `/session-ended?redirect=`; trên trang công khai → băng thông báo, ở lại trang | Thiết kế ghi về `/login`; yêu cầu 2b-1 có trang "phiên kết thúc" riêng, còn dữ liệu công khai thì không cần đẩy người dùng đi |
+| §1.1, §3.6 | Danh sách lọc `aqi` null **khỏi xếp hạng** nhưng vẫn liệt kê ở cuối, số thứ tự "—" | Yêu cầu vừa lọc vừa "đầy đủ 28 vùng"; hai điều chỉ đúng cùng lúc theo cách này |
+| §3.7 | Băng "Data may be out of date" tính trên metric **có số đo** (metric chưa có số không tính) | Một metric chưa có dữ liệu không nên làm băng biến mất |
+| §4.5 | Email sau đăng ký qua history state, không qua URL | URL nằm trong lịch sử trình duyệt và log |
+| Leaflet | `vite.config.ts` alias `leaflet` sang bản ESM của gói | Bản UMD không dùng được named import khi test trên Node |
+| Quét mã | Thêm quy tắc cấm chuỗi vào `divIcon({html})`, `bindPopup`, `bindTooltip`, `setPopupContent`; mở rộng "không import Vue" sang `data/`, `chart/`, `map/` | Bổ sung |
+| Form | Ô trống và mật khẩu dưới 15 ký tự chặn ở client, không gọi server | Không tốn lượt `auth-strict`; server vẫn là bên quyết định |
+| Header | Có nút Sign out ngay từ giờ | Cần để dùng được trước khi có S6 |
+
+### 13.7 Vẫn **[chưa kiểm]**
+
+- **uPlot chưa từng vẽ thật:** jsdom không có canvas nên test giả lập uPlot; mới kiểm dữ liệu và tùy chọn truyền vào, chưa kiểm dải min–max, ngắt đoạn, trục thời gian trên màn hình.
+- **Leaflet chỉ chạy không có bố cục:** chưa kiểm tile thật, kích thước, animation `flyTo`, bàn phím trên marker, Referer với OSM.
+- **CSP (B12):** chưa áp, chưa kiểm Leaflet / uPlot / bản đồ dưới CSP. Theo quyết định ở §10, hỏng thì DỪNG và báo.
+- **Mọi hành vi trình duyệt:** focus, skip link, `prefers-reduced-motion`, `visibilitychange`, CORS, Web Locks; responsive 820 px mới có CSS, chưa xem.
+- **API thật:** toàn bộ dùng fixture từ handoff, chưa gọi 25 route thật từ code này.
+- **Luồng chưa làm:** M26–M28, S4–S8, Docker.
