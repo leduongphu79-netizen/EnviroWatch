@@ -26,6 +26,11 @@ export function safeRedirect(raw: string | null | undefined): string | null {
     return null;
   }
 
+  // Khong duong dan nao cua ung dung co "/" hay "\" ma hoa; lop nao do giai ma mot lan la thanh "//evil".
+  if (/%(?:2f|5c)/i.test(url.pathname)) {
+    return null;
+  }
+
   // Router mac dinh khong phan biet hoa thuong; bo "/" cuoi de "/login/" cung bi chan. Dua ve day se lap vong sau khi dang nhap.
   const path = url.pathname.toLowerCase().replace(/\/+$/, '');
   if (AUTH_PAGES.has(path)) {

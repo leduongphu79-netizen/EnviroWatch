@@ -10,6 +10,7 @@ describe('safeRedirect', () => {
     ['/account#api-keys', '/account#api-keys'],
     ['/loginfoo', '/loginfoo'],
     ['/login/extra', '/login/extra'],
+    ['/regions/hanoi?note=a%2Fb', '/regions/hanoi?note=a%2Fb'],
   ])('accepts %s', (raw, expected) => {
     expect(safeRedirect(raw)).toBe(expected);
   });
@@ -30,6 +31,19 @@ describe('safeRedirect', () => {
     ['/\n/evil.example'],
     ['/\u0000x'],
     ['//envirowatch.invalid/x'],
+    ['/.//evil'],
+    ['///evil'],
+    ['/\\evil'],
+    ['/\t/evil'],
+    ['/\r/evil'],
+    ['/\u0001evil'],
+    ['/\u001fevil'],
+    ['/\u007fevil'],
+    ['/%2f/evil'],
+    ['/%2F/evil'],
+    ['/%5cevil'],
+    ['/%5Cevil'],
+    ['/%2e%2e//evil'],
     ['/.//evil.example'],
     ['/a/..//evil.example'],
     ['/a/../..//evil.example'],
@@ -48,6 +62,8 @@ describe('safeRedirect', () => {
     ['/login#frag'],
     ['/./login'],
     ['/x/../login'],
+    ['/%2e%2e/login'],
+    ['/x/%2e%2e/register'],
     ['/%6Cogin'.replace('%6C', 'l')],
   ])('rejects the auth page %s, which would loop after sign-in', raw => {
     expect(safeRedirect(raw)).toBeNull();
