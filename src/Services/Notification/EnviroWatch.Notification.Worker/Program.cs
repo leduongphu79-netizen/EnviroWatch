@@ -2,6 +2,7 @@ using EnviroWatch.Common.Logging;
 using EnviroWatch.Notification.Worker;
 using EnviroWatch.Notification.Worker.Data;
 using EnviroWatch.Notification.Worker.Domain;
+using EnviroWatch.Notification.Worker.Domain.SubscriptionSync;
 using EnviroWatch.Notification.Worker.Email;
 using EnviroWatch.Notification.Worker.Hosting;
 using EnviroWatch.Notification.Worker.Messaging;
@@ -32,6 +33,7 @@ builder.Services.AddSingleton<IValidateOptions<SmtpOptions>, SmtpOptionsValidato
 
 // ---- lõi (thuần) + hạ tầng ----
 builder.Services.AddSingleton<ISubscriptionSource, PostgresSubscriptionSource>();
+builder.Services.AddSingleton<ISubscriptionSyncStore, PostgresSubscriptionSyncStore>();
 builder.Services.AddSingleton<INotificationStore, PostgresNotificationStore>();
 builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
 builder.Services.AddScoped<DeliveryDispatcher>();
@@ -45,6 +47,7 @@ builder.Services.AddMassTransit(x =>
 {
     x.AddConsumer<AlertTriggeredConsumer>();
     x.AddConsumer<CompositeAlertTriggeredConsumer>();
+    x.AddConsumer<SubscriptionSnapshotConsumer>();
 
     x.UsingRabbitMq((ctx, cfg) =>
     {
@@ -59,6 +62,7 @@ builder.Services.AddMassTransit(x =>
         });
 
         cfg.ReceiveEndpoint(NotificationEndpoint.QueueName, e => NotificationEndpoint.Configure(e, ctx));
+        cfg.ReceiveEndpoint(SubscriptionSyncEndpoint.QueueName, e => SubscriptionSyncEndpoint.Configure(e, ctx));
     });
 });
 
