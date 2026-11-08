@@ -57,7 +57,7 @@ fail. Muốn ghim chặt theo đúng feature band thì đổi sang `latestFeatur
 
 ### TargetFramework
 
-**Tất cả 14 project đều `net10.0`.** Giá trị này đến từ `Directory.Build.props`
+**Tất cả 15 project đều `net10.0`.** Giá trị này đến từ `Directory.Build.props`
 ở gốc repo (cùng với `Nullable=enable`, `ImplicitUsings=enable`,
 `TreatWarningsAsErrors=false`). 5 project test khai báo lại `net10.0` trong
 `<PropertyGroup>` của chính nó (trùng giá trị, dư nhưng vô hại — do template
@@ -68,6 +68,7 @@ fail. Muốn ghim chặt theo đúng feature band thì đổi sang `latestFeatur
 | `EnviroWatch.Common` | net10.0 | Directory.Build.props |
 | `EnviroWatch.Contracts` | net10.0 | Directory.Build.props |
 | `EnviroWatch.Gateway` | net10.0 | Directory.Build.props |
+| `EnviroWatch.Gateway.Tests` | net10.0 | Directory.Build.props (không khai báo lại) |
 | `EnviroWatch.Identity.Api` | net10.0 | Directory.Build.props |
 | `EnviroWatch.Identity.Api.Tests` | net10.0 | khai báo trong csproj |
 | `EnviroWatch.Ingestion.Worker` | net10.0 | Directory.Build.props |
@@ -104,13 +105,13 @@ hiện các con số dưới đây đang đồng nhất, giữ nguyên như vậ
 | `Microsoft.Extensions.Http` | **10.0.0** | Ingestion.Worker |
 | `BCrypt.Net-Next` | **4.0.3** | Identity.Api |
 | `MailKit` | **4.18.2** | Notification.Worker (kéo MimeKit 4.18.2, System.Security.Cryptography.Pkcs 10.0.13; nâng từ 4.8.0 ngày 2026-11-05 vì GHSA-9j88 / GHSA-g7hc) |
-| `xunit` | **2.9.3** | cả 6 project test |
-| `xunit.runner.visualstudio` | **3.1.4** | cả 6 project test |
-| `Microsoft.NET.Test.Sdk` | **17.14.1** | cả 6 project test |
-| `coverlet.collector` | **6.0.4** | cả 6 project test |
+| `xunit` | **2.9.3** | cả 7 project test |
+| `xunit.runner.visualstudio` | **3.1.4** | cả 7 project test |
+| `Microsoft.NET.Test.Sdk` | **17.14.1** | cả 7 project test |
+| `coverlet.collector` | **6.0.4** | cả 7 project test |
 | `Testcontainers.PostgreSql` | **4.0.0** | IntegrationTests |
 | `Testcontainers.RabbitMq` | **4.0.0** | IntegrationTests |
-| `Microsoft.AspNetCore.Mvc.Testing` | **10.0.0** | Environmental.Api.Tests, Identity.Api.Tests (kéo `Microsoft.AspNetCore.TestHost` 10.0.0; `WebApplicationFactory`) |
+| `Microsoft.AspNetCore.Mvc.Testing` | **10.0.0** | Environmental.Api.Tests, Identity.Api.Tests, Gateway.Tests (kéo `Microsoft.AspNetCore.TestHost` 10.0.0; `WebApplicationFactory`) |
 
 ### Docker base image
 
@@ -152,7 +153,8 @@ src/
     EnviroWatch.Contracts/       # 3 event records + EnviroMetrics + RegionCatalog
     EnviroWatch.Common/          # Serilog, health check, exception middleware
   Gateway/
-    EnviroWatch.Gateway/         # YARP, port 5000
+    EnviroWatch.Gateway/         # YARP, port 5000 — allowlist 21 route, JWT, rate limit, CORS, API key (introspect)
+    EnviroWatch.Gateway.Tests/
   Services/
     Identity/
       EnviroWatch.Identity.Api/           # port 5001
@@ -173,13 +175,14 @@ tests/
   EnviroWatch.IntegrationTests/  # contract shape + đối chiếu chéo bảng luật Alert↔Notification + bảng của tools/
                                  # + bảng metric Environmental↔Alert/Ingestion (đơn vị, số lẻ, thứ tự)
                                  # + Identity↔Alert (bảng luật) / ↔Notification (quy tắc email, che email)
+                                 # + Gateway↔Identity (quy tắc khóa ký, tham số JWT, ApiKeyFormat, đường introspect)
 ```
 
 ## Port map (dev — host → container)
 
 | Dịch vụ              | Host  | Container | Ghi chú                             |
 |----------------------|-------|-----------|-------------------------------------|
-| Gateway (YARP)       | 5000  | 8080      | cổng vào duy nhất ra ngoài; `/api/environmental/*` → Environmental `/api/v1/*` |
+| Gateway (YARP)       | 5000  | 8080      | cổng vào duy nhất ra ngoài; allowlist 21 route → `/api/v1/*` của service (xem mục Gateway) |
 | Identity.Api         | 5001  | 8080      | JWT, API key, subscription          |
 | Environmental.Api    | 5002  | 8080      | time-series readings, REST `/api/v1/*` |
 | Ingestion.Worker     | —     | —         | poll external sources, publish      |
@@ -447,8 +450,9 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-ap
 - **Dải phân loại:** AQI / PM2.5 / PM10 theo US EPA; NO2 / SO2 / O3 theo European AQI theo giờ (bản prototype); UV theo WHO; CO,
   temperature, humidity, rainfall, wind, noise là **minh họa tự đặt**. Hướng gió và `fires` là **dữ liệu mô phỏng** (port tất định từ
   prototype, `hash`/`mulberry32` tự viết, test parity với giá trị tính bằng node).
-- **Auth:** Phase 1 công khai phía sau Gateway. Phase 2 bật JWT bằng `.RequireAuthorization(EnvironmentalPolicies.Read)` trên route group
-  `/api/v1` trong `Program.cs` + policy YARP ở Gateway — handler không đổi.
+- **Auth:** công khai phía sau Gateway (đúng proposal: dashboard công khai; JWT / API key ở Gateway chỉ nâng hạn mức). Gateway **xóa**
+  `Authorization` và `X-Api-Key` trước khi chuyển tới Environmental. Nếu sau này bật JWT ở Environmental (`.RequireAuthorization(
+  EnvironmentalPolicies.Read)` trên group `/api/v1`) thì phải xem lại việc đó (gateway-design câu 10) — handler không đổi.
 - **Đã chạy end-to-end** (Bước 3a–3c, 2026-11-07, chế độ Simulated):
   - 3a: 7 chu kỳ 1 phút → 2548 = 364×7 dòng, 364 cặp, 0 trùng, queue tồn 0, không có `_error`; restart service 2 lần không mất dữ liệu;
     publish trùng ×3 → 1 dòng; số đo lùi 2 giờ → current không đổi, history thêm điểm; +10 phút → bỏ + Warning; metric lạ → bỏ.
@@ -459,8 +463,8 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-ap
     `alert_db.region_readings`: **364/364 khớp** (cả trước và sau khi ingestion ghi đè dữ liệu kịch bản). Dữ liệu kịch bản đã dọn
     (`source LIKE 'manual-%'` + dòng G2 của alert/notification).
 - **TODO:**
-  - Health qua Gateway (Phase 3): `/api/environmental/health` trả 404 vì route mới ánh xạ sang `/api/v1/health`; `/health` gọi thẳng
-    cổng 5002 vẫn chạy. Đã chấp nhận, chưa thêm route.
+  - Health qua Gateway: **quyết định không mở** route health của service (gateway-design câu 16); `/api/environmental/health` → 404 của
+    allowlist; `/health` gọi thẳng cổng 5002 vẫn chạy.
   - Đối chiếu dải NO2/SO2/O3 với bản European AQI (EEA) hiện hành **trước khi nộp**; rà soát các dải minh họa.
   - Retention (Phase 2): raw 7 ngày / bảng giờ 90 ngày / bảng ngày không xóa (lưu `sum`+`count`) — chỉ mới thiết kế (design §8).
   - `AlertResolved` (cả nhóm quyết) → Environmental giữ read model alert đang hoạt động → `activeAlerts` có số đúng (design §6.2 (i)).
@@ -471,7 +475,7 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-ap
 
 Thiết kế + quyết định đã chốt + kết quả: `docs/identity-api-design.md` (§18 quyết định, §19 kết quả Bước 2, §20 kết quả Bước 3).
 
-- **Project test: `EnviroWatch.Identity.Api.Tests`** — 294 test (unit thuần, `WebApplicationFactory` ở môi trường `Production`, BCrypt
+- **Project test: `EnviroWatch.Identity.Api.Tests`** — 322 test (294 Phase 1 + 28 `InternalIntrospectionTests`; unit thuần, `WebApplicationFactory` ở môi trường `Production`, BCrypt
   thật, 22 test trong collection Postgres, tiến trình thật `EnviroWatch.Identity.Api.dll` cho CLI và khóa ký xấu). Cần
   `docker compose up -d postgres`; database riêng `identity_test_<guid>` (có sẵn `"SchemaMarkers"`), DROP khi xong; **không** chạm
   `identity_db` hay RabbitMQ. `IntegrationTests` có thêm `IdentityCrossCheckTests` (57 ca: bảng luật ↔ Alert, quy tắc email ↔
@@ -486,15 +490,20 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/identity-api-des
   `refresh_tokens` (chỉ SHA-256), `login_throttle` (khóa = SHA-256 email, kể cả email không tồn tại), `api_keys` (chỉ SHA-256 secret).
   ⚠️ **Bài học `{read}`:** `ExecuteSqlRawAsync` coi dấu ngoặc nhọn là chỗ giữ tham số — literal mảng `'{read}'` (kể cả trong chú thích SQL)
   làm bootstrapper ném `FormatException` và service chết lúc khởi động. Dùng `ARRAY['read']`. Test Postgres đã bắt được lỗi này.
-- **Endpoint** (dưới `/api/v1`; qua Gateway: `/api/identity/<...>`, route dùng `PathPattern "/api/v1/{**catch-all}"`):
+- **Endpoint** (dưới `/api/v1`; qua Gateway: `/api/identity/<...>`, mỗi endpoint một route allowlist — xem mục Gateway):
   `auth/register|login|refresh|logout` (ẩn danh), `me` (GET/PATCH), `me/password`, `me/subscriptions[/{region}]`, `me/api-keys[/{id}]`
   (developer/admin), `alert-rules` (ẩn danh), `admin/users`, `admin/users/{id}/disable|enable|role` (admin, vai trò lấy từ DB).
   Lỗi ProblemDetails, `detail` viết sẵn. Phản hồi có token / API key: `Cache-Control: no-store` + `Pragma: no-cache`.
+- **Endpoint NỘI BỘ (Tầng 2 Gateway):** `POST /internal/api-keys/introspect` ở **gốc** (ngoài `/api/v1`, không có route ở Gateway), header
+  `X-Internal-Key` so `FixedTimeEquals` trên SHA-256, thân `{key}` ≤ 1 KB → `{active:true, apiKeyId, keyId, userId, scopes}` hoặc đúng
+  `{"active":false}`; khóa sai → 401, không chạm store. `INTERNAL_API_KEY` rỗng → endpoint **không được map** (404); yếu / trùng khóa JWT →
+  từ chối khởi động. File: `InternalApiOptions.cs`, `Hosting/InternalEndpoints.cs`.
 - **JWT:** HS256 (chỉ chấp nhận HS256, có `kid`), access token 15 phút, `ClockSkew` 30 s, claims `sub/role/tv/jti/iss/aud/iat/nbf/exp`
   (không email). Kiểm hạn bằng `LifetimeValidator` dùng `TimeProvider` của host (IdentityModel 8.0.1 không dùng `TimeProvider`).
   Mỗi request của Identity nạp user từ DB: `active` + `tv == token_version`. `token_version` tăng khi đổi mật khẩu, đổi vai trò, vô hiệu
   hóa, **và khi phát hiện dùng lại refresh token** (thu hồi cả họ + access token chết ngay). Refresh token: xoay vòng, hạn trượt 7 ngày /
-  tuyệt đối 30 ngày.
+  tuyệt đối 30 ngày. **Đổi vai trò KHÔNG thu hồi refresh token:** refresh cấp access token mới mang vai trò mới đọc từ DB (đã kiểm ở Gateway
+  3b; design §6.4 đã sửa). Chỉ vô hiệu hóa và đổi mật khẩu thu hồi mọi họ; logout / dùng lại thu hồi một họ.
 - **Cấu hình — chỉ TÊN, giá trị thật chỉ trong `.env` của chủ dự án:**
 
   | `.env` | Ánh xạ | Ghi chú |
@@ -515,7 +524,7 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/identity-api-des
   12 ≈ 231–239 ms mỗi lần băm trên máy dev (đo 2 lần). Hash trông như BCrypt thuần nhưng **chỉ** `EnhancedVerify` kiểm được.
 - **Đăng nhập:** sai email / sai mật khẩu / rác → cùng 401, đúng một phép băm (hash giả khi không có user). Throttle theo email (kể cả
   email không tồn tại): 5 lần sai → khóa 1 phút, gấp đôi tới 15 phút, 429 + `Retry-After`, mật khẩu đúng trong lúc khóa vẫn 429.
-  Giới hạn đồng thời cho endpoint băm: 4 chạy + 16 chờ, quá thì 429 (không phải 503). Theo IP: Phase 3 ở Gateway.
+  Giới hạn đồng thời cho endpoint băm: 4 chạy + 16 chờ, quá thì 429 (không phải 503). Theo IP: ở Gateway (`auth-strict` 20/phút/IP).
 - **Đã gỡ `Microsoft.EntityFrameworkCore.Design`** (Identity.Api, Environmental.Api) — xem mục Notification / TODO Pkcs.
 - **Đã chạy end-to-end** (Bước 3, 2026-11-07/08):
   - 3a: khóa xấu (rỗng / placeholder cũ / 16 byte) → thoát mã 1 (trước sửa là 139), giá trị khóa 0 lần trong log; bootstrapper trên
@@ -529,7 +538,96 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/identity-api-des
 - **TODO:**
   - Phase 2: event đồng bộ subscription sang Notification (`UserSubscriptionsSnapshot` + `Version`, design §9) — **thay đổi Contracts, phải
     báo cả nhóm trước**; xác minh email (design §10) trước khi nối; chuyển code kiểm JWT lên `EnviroWatch.Common`.
-  - Phase 3: Gateway kiểm JWT + rate limit theo IP + endpoint introspect API key (phương án (i), design §2.2).
+  - ~~Phase 3: Gateway kiểm JWT + rate limit theo IP + endpoint introspect API key~~ **đã xong** (mục Gateway).
+
+## Gateway (Phase 1 — đã xong)
+
+Thiết kế + quyết định đã chốt + kết quả: `docs/gateway-design.md` (§14 quyết định, §15–§16 Bước 2, §17 sau duyệt, §18 Bước 3a, §19 Bước 3b).
+
+- **Project test: `EnviroWatch.Gateway.Tests`** — 283 test: `WebApplicationFactory` ở môi trường `Production`, đích giả qua
+  `IForwarderHttpClientFactory` thay thế (không mở cổng), Identity giả cho introspect, `TimeProvider` điều khiển (JWT, cache, bảng phân vùng),
+  tiến trình thật `EnviroWatch.Gateway.dll` cho khởi động xấu. Không mạng thật, không RabbitMQ, không Postgres. `IntegrationTests` có thêm
+  `GatewayIdentityCrossCheckTests` (quy tắc khóa ký, tham số JWT, claim / vai trò, `ApiKeyFormat`, đường + header introspect). Thử đột biến:
+  Tầng 1 46/48 đỏ, Tầng 2 24/25 đỏ; 3 đột biến sống được chấp nhận là tương đương (M43, M45, I2 — gateway-design §17).
+  ⚠️ **Test kiểm log (`LeakTests`) chạy trong collection KHÔNG song song:** `UseSerilog` (Common) gán logger tĩnh `Log.Logger`, nên nhiều host
+  test chạy song song làm log của host này chảy vào sink của host khác (đã thấy thật). Production một host / tiến trình nên không bị.
+- **Cấu trúc:** `Security/` (`JwtOptions` + `JwtSigningKeyRules` — bản sao Identity, `GatewayJwt`, policy), `RateLimiting/` (`ClientNetwork`,
+  `ClientPartitionRegistry`, `FloodGuard`, `RateLimitSetup`), `Hosting/` (`RequestId`, `AccessLog`, `HeaderSanitizer`, `SecurityHeaders`,
+  `BodySize`, `CredentialGuard`, `ProxySetup`, `RouteTableValidator`, `GatewayProblems`), `ApiKeys/` (`ApiKeyFormat` bản sao, `IntrospectionCache`,
+  `IntrospectionClient`, `ApiKeyAuthentication`), `GatewayOptions.cs`, `GatewaySetup.cs`. Thứ tự middleware trong `Program.cs` là một phần của
+  thiết kế bảo mật (design §4.1).
+- **Allowlist 21 route YARP** (`appsettings.json`, mỗi route `Methods` cố định, `PathPattern` vào `/api/v1/...`):
+
+  | Route công khai | Xác thực | Hạn mức |
+  |---|---|---|
+  | E1–E6 `GET /api/environmental/regions`, `/metrics`, `/regions/{r}/current`, `/regions/{r}/history`, `/map`, `/fires` | ẩn danh (JWT / API key chỉ nâng hạn mức) | `data` |
+  | `POST /api/identity/auth/register`, `/auth/login` | ẩn danh, bỏ qua `Authorization` | `auth-strict` |
+  | `POST /api/identity/auth/refresh`, `/auth/logout` | ẩn danh, bỏ qua `Authorization` | `auth-token` |
+  | `GET /api/identity/alert-rules` | ẩn danh | `data` |
+  | `/api/identity/me` (GET, PATCH), `me/subscriptions` (GET), `me/subscriptions/{region}` (PUT, DELETE) | đăng nhập | `account` |
+  | `POST /api/identity/me/password` | đăng nhập | `auth-strict` |
+  | `/api/identity/me/api-keys` (GET, POST), `me/api-keys/{id}` (DELETE) | developer / admin | `account` |
+  | `GET /api/identity/admin/users`, `POST admin/users/{id}/disable` / `enable`, `PUT admin/users/{id}/role` | admin | `account` |
+
+  Đường / method không khai báo (kể cả health service, `/internal/...`) → cùng một 404 ProblemDetails, không chuyển tiếp. Biến route `.` / `..`
+  → 404. Khởi động **từ chối** (một dòng FTL, mã 1) nếu route dùng catch-all, thiếu `Methods` / `AuthorizationPolicy` / `RateLimiterPolicy`,
+  `PathPattern` ngoài `/api/v1/`, có đoạn `internal`, hoặc route cần đăng nhập không trỏ tới `identity-cluster` (bất biến: chỉ Identity kiểm
+  `token_version`). Gateway lọc vai trò bằng claim `role`; Identity kiểm lại bằng DB.
+- **JWT:** tham số giống Identity (chỉ HS256, iss / aud, `LifetimeValidator` theo `TimeProvider`, skew 30 s), đòi `sub` Guid + `role` ∈
+  user / developer / admin. Credential sai trên route ẩn danh → 401 (không hạ xuống ẩn danh), trừ `/auth/*`. Bearer + `X-Api-Key` → 400.
+- **Cấu hình — chỉ TÊN, giá trị bí mật chỉ trong `.env` của chủ dự án:**
+
+  | `.env` / biến shell | Ánh xạ | Ghi chú |
+  |---|---|---|
+  | **`JWT_SIGNING_KEY`** (bí mật), `JWT_ISSUER`, `JWT_AUDIENCE` | `Jwt__SigningKey` / `Jwt__Issuer` / `Jwt__Audience` | CÙNG biến với Identity; kiểm khóa như Identity |
+  | **`INTERNAL_API_KEY`** (bí mật) | `Gateway__Introspection__InternalKey` + `Identity__Internal__ApiKey` | Rỗng = Tầng 2 tắt (key → 503). Base64 ≥ 32 byte, KHÁC khóa JWT. Sinh: `openssl rand -base64 32` hoặc PowerShell `[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))` |
+  | `GATEWAY_RATE_FLOOD`, `GATEWAY_RATE_AUTH_STRICT`, `GATEWAY_RATE_AUTH_TOKEN`, `GATEWAY_RATE_DATA_ANONYMOUS`, `GATEWAY_RATE_DATA_USER`, `GATEWAY_RATE_DATA_DEVELOPER`, `GATEWAY_RATE_ACCOUNT`, `GATEWAY_RATE_INTROSPECT` | `Gateway__RateLimiting__*` | Đổi tạm khi test: đặt biến shell **trong chính lệnh** `docker compose up`, không sửa `.env` |
+  | `GATEWAY_CORS_ORIGIN` | `Gateway__Cors__AllowedOrigins__0` | Mặc định compose `http://localhost:5173`; `appsettings.json` (Production) rỗng; không bao giờ `*` |
+  | `GATEWAY_ALLOWED_HOSTS` | `AllowedHosts` | Dev `*`, production liệt kê host |
+  | — | `Gateway:RateLimiting:Window` / `SegmentsPerWindow` / `MaxPartitions` / `OverflowPermitLimit`, `Gateway:Introspection:*`, `Gateway:MaxRequestBodyBytes`, `Gateway:ForwardedHeaders:KnownProxies` / `KnownNetworks` | `appsettings.json` |
+
+  Khóa JWT / khóa nội bộ xấu, Issuer rỗng, origin `*`, flood ≤ hạn mức khác... → từ chối khởi động, một dòng FTL nêu tên khóa + lý do, mã 1.
+- **Hạn mức mặc định** (/phút, cửa sổ trượt 6 đoạn): **flood 1500/IP** (L1: mọi request kể cả preflight, trước routing / xác thực / introspect;
+  phải lớn hơn mọi hạn mức khác), auth-strict 20/IP, auth-token 30/IP, data ẩn danh 240/IP · user 600/`sub` · developer 1200/`keyId`, account
+  120/user, introspect 20 lần cache trượt/IP. 429 + **`Retry-After` = cả cửa sổ (60 s)** + ProblemDetails giống nhau ở mọi lớp. IP: chỉ
+  `RemoteIpAddress`; `X-Forwarded-For` chỉ từ `KnownProxies` / `KnownNetworks` (đã xóa loopback mặc định); IPv6 gộp /64; trần 100 000 phân vùng
+  → phân vùng tràn + đúng một Warning / phút.
+- **API key (Tầng 2):** `X-Api-Key` chỉ trên E1–E6; sai định dạng → 401, không gọi Identity. Gateway gọi endpoint nội bộ của Identity (mục
+  Identity); cache theo SHA-256(key) **60 s hợp lệ / 10 s không hợp lệ**, hết hạn tuyệt đối, **single-flight**, trần 10 000 mục ⇒ **độ trễ thu hồi
+  tối đa 60 s**. Chống khuếch đại: L1 → route không nhận key → định dạng → cache → **L2 theo IP chỉ khi cache trượt** → đồng thời 8 + chờ 32.
+  Identity lỗi / chậm (timeout 2 s) / mã lạ → **503 + `Retry-After: 5` (fail-closed)**, không cache lỗi, không stale-if-error; JWT và ẩn danh không
+  phụ thuộc Identity. Service không nhận `X-Api-Key`; `Authorization` chỉ tới Identity.
+- **CORS:** origin từ cấu hình, không credentials, methods GET / POST / PUT / PATCH / DELETE, headers `Authorization`, `Content-Type`, `X-Request-Id`
+  (**không** `X-Api-Key`), expose `Retry-After`, `X-Request-Id`, max-age 10 phút; 401 / 429 vẫn mang ACAO; **`Vary: Origin` tường minh cho mọi
+  phản hồi** (framework không tự thêm khi chỉ có một origin).
+- **Header:** xóa `X-User-*`, `X-Internal-*`, `X-Gateway-*`, `X-Auth-*`, `X-Forwarded-*`, `X-Original-*`, `Forwarded`, `X-Real-IP`, `X-Client-IP`, `Cookie`
+  của client; YARP đặt lại `X-Forwarded-For` từ IP thật. `X-Request-Id` nhận nếu khớp `[A-Za-z0-9._-]{1,64}` (đúng một header), ngược lại sinh mới;
+  = `traceId`. Phản hồi bỏ `Server` / `X-Powered-By` / `X-Internal-*`; thêm `nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`; CSP
+  `default-src 'none'; frame-ancestors 'none'` **chỉ** route proxy; lỗi Gateway `no-store`. Body ≤ 32 KB (413). Timeout cluster 10 s; đích lỗi →
+  502 / 503 / 504 ProblemDetails không lộ host / cổng / exception.
+- **Log:** một dòng truy cập mỗi request: method, **tên route YARP** (không đường thô, **không query**), mã, thời gian, danh tính (`user:<Guid>` /
+  `apikey:ewk_<keyId>`), **IP đã che** (IPv4 /24, IPv6 /48), request id, lý do nội bộ khi bị chặn. `Yarp` / `Microsoft` / `System.Net.Http` ≥ Warning
+  (ở Information YARP log URL kèm query — có test đối chứng). HttpClient introspect `RemoveAllLoggers()`; khóa nội bộ chỉ log "configured".
+- **Đã chạy end-to-end** (2026-11-08):
+  - 3a: 13/13 khởi động xấu (Gateway + Identity) → mã 1, đúng một FTL, giá trị 0 lần; `INTERNAL_API_KEY` rỗng → Gateway 503 cho key, Identity 404
+    endpoint; 21/21 route qua cổng 5000; 12 đường bị từ chối cùng một hash 404; Kestrel giải mã + rút gọn `..` / `%2e%2e` **trước** routing, `%2F`
+    giữ nguyên → 404; body 33 KB → 413 (cả chunked); CORS / header đúng; rò rỉ log 0 (có đối chứng).
+  - 3b (hạn mức NÂNG CAO qua biến shell cho luồng chức năng; MẶC ĐỊNH cho 429): E1–E6 bằng key → 1 introspect; key thu hồi → 200 tới +59,4 s,
+    **401 lúc +60,5 s**; key lạ gọi lại trong 10 s không introspect; **100 request song song cùng key mới = 1 introspect**; token 1 phút → **401 ở
+    Gateway lúc +89,2 s**; token đã thu hồi (đổi vai trò) → E-route 200 (đúng giới hạn §3), `/me` 401 từ Identity; auth-strict lần 21 / data ẩn danh
+    lần 241 → 429; dừng Identity → key mới 503 + `Retry-After: 5`, key đã cache 200 tới hết TTL (+59,9 s), JWT / ẩn danh 200, `/me` 502 sạch;
+    introspect gọi thẳng 5001 không khóa / khóa sai → 401; rò rỉ log 0 (khóa JWT + `INTERNAL_API_KEY` đếm TRONG container).
+  - Sau 3b: `Retry-After` = 60 trong container (auth-strict, data), đặt lại sau +61,2 s; VmRSS 101,8 MiB sau khởi động → 129–145 MiB qua 6 đợt
+    2000 request có 429 — **đi ngang** (`docker stats` 34 → 61–76 MiB).
+  - Dữ liệu thử chỉ `@test.invalid`, dọn bằng `DELETE` có điều kiện; `alert_db` / `environmental_db` / `notification_db` (và `identity_db` sau dọn)
+    trước / sau giống hệt.
+- **Quy trình kiểm container (bài học):** **đếm rò rỉ log TRƯỚC khi tạo lại / dừng container** (3b mất log của gateway giai đoạn đầu vì
+  `--force-recreate`, phải chạy bù). Đếm khóa thật TRONG container từ biến môi trường của nó, chỉ in con số. Thay tạm một service (ví dụ Identity
+  token 1 phút) bằng `docker compose run -d --no-deps --use-aliases -e ...` để service khác vẫn gọi được tên DNS; lưu `docker logs` của container
+  tạm trước khi xóa.
+- **TODO:** RS256 (bỏ khóa chung); rate limit dùng chung nhiều instance (Redis); TLS + HSTS ở production; ngoại lệ CSP cho trang Swagger (Phase 3);
+  `last_used_at` / thống kê sử dụng API key (Identity Tầng 3); đo bộ nhớ limiter theo số phân vùng thật (nhiều IP); nếu Environmental bật JWT thì
+  xem lại việc Gateway xóa `Authorization`.
 
 ## Giới hạn đã biết
 
@@ -542,13 +640,28 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/identity-api-des
 - `docker compose up` tạo lại container `postgres` mỗi lần (dữ liệu trong volume vẫn còn) — chưa tìm nguyên nhân.
 - **Identity — HS256 dùng khóa chung:** mọi nơi kiểm token (Identity, rồi Gateway / Environmental khi bật) đều giữ khóa có thể **phát hành**
   token. Hướng nâng cấp: RS256.
-- **Identity — introspect API key chưa kiểm trong container:** `VerifyAsync` chỉ kiểm bằng test đơn vị và test Postgres, chưa kiểm trong
-  container (chưa có endpoint; làm ở Phase 3 cùng Gateway). API key cấp ra hiện chưa dùng được ở đâu.
+- ~~Identity — introspect API key chưa kiểm trong container~~ **đã xong** cùng Gateway (3b: thu hồi +60,5 s, 100 song song = 1 introspect).
 - **Identity — access token sống tối đa 15 phút sau logout:** đánh đổi có chủ đích (logout một thiết bị không đăng xuất thiết bị khác);
   Gateway / Environmental (khi bật JWT) không có DB của Identity nên token của người bị vô hiệu hóa cũng còn dùng được ở đó tối đa 15 phút.
 - **Identity — thời gian phản hồi email lạ / sai mật khẩu chỉ đo cục bộ ở client** (40 mẫu mỗi nhóm, localhost, một máy, chỉ cổng 5001:
   trung vị 257 / 254 ms, p95 287 / 275 ms) — số đo thực nghiệm, không phải chứng minh. Log của container tạm ở ca hạn token 1 phút (3b)
   bị xóa theo `--rm` nên không được đếm rò rỉ.
+- **Gateway — `token_version`:** Gateway không có DB của Identity; token đã thu hồi (đổi mật khẩu / vai trò, vô hiệu hóa) vẫn qua Gateway tới
+  khi hết hạn (≤ 15 phút 30 giây). Với allowlist hiện tại chỉ đổi được **hạn mức tầng user ở E-route** (dữ liệu vốn công khai); mọi route cần
+  đăng nhập đều tới Identity, nơi kiểm `token_version` (bất biến có test + kiểm lúc khởi động). Đã thấy thật ở 3b.
+- **Gateway — đi vòng ở dev:** cổng 5001 / 5002 publish ra host nên bỏ qua được allowlist, rate limit, CORS, kiểm API key. Identity vẫn tự kiểm JWT,
+  endpoint nội bộ vẫn cần khóa nội bộ; Environmental vốn công khai. Production: chỉ publish cổng Gateway.
+- **Gateway — HS256 khóa chung:** Gateway giữ khóa **phát hành** được token (như Identity). Hướng nâng cấp RS256.
+- **Gateway — rate limit trong bộ nhớ, một instance:** restart xóa bộ đếm; nhiều instance thì mỗi cái đếm riêng.
+- **Gateway — mọi client từ host dev chung một IP** (`172.18.0.x`, gateway của bridge Docker Desktop) → chung mọi phân vùng IP; NAT thật (phòng
+  lab) cũng vậy (lý do hạn mức mặc định cao hơn đề xuất ban đầu).
+- **Gateway — thân chunked quá lớn** (không Content-Length) để lại MỘT dòng `ERR ... Unexpected end of request content` vô hại ở service đích
+  (YARP đã bắt đầu chuyển tiếp khi Kestrel cắt ở 32 KB); client vẫn nhận 413. Quyết định: không đệm trước thân request.
+- **Gateway — bộ nhớ limiter theo số phân vùng thật chưa đo:** mới đo bảng phân vùng (< 50 MB cho 100 000 mạng, đo thô trong test) và RSS với
+  một IP (đi ngang 129–145 MiB).
+- **Gateway — HTTP thuần ở dev:** cần TLS + HSTS ở production. CSP `default-src 'none'` sẽ chặn trang Swagger (Phase 3) — cần ngoại lệ.
+  `AllowedHosts` dev là `*` (`GATEWAY_ALLOWED_HOSTS`); production phải liệt kê host.
+- **Test log + Serilog:** `UseSerilog` trong Common gán logger tĩnh `Log.Logger`; test kiểm log phải chạy trong collection không song song.
 - **Identity — chưa có event đồng bộ subscription sang Notification** (Phase 2, cần thêm vào Contracts, phải báo cả nhóm): đặt subscription ở
   Identity chưa làm Notification gửi mail; Notification vẫn dùng 3 người seed. Chưa có xác minh email; đăng ký trùng trả 409 (dò được
   email đã đăng ký).
@@ -564,7 +677,7 @@ build chết với `NETSDK1064: Package ... was not found`.
 
 - ~~Alert: luật đơn + composite, publish 2 event tương ứng.~~ **đã xong (Phase 1)**
 - ~~Identity: đăng ký / đăng nhập, JWT, API key, subscription, ngưỡng.~~ **đã xong (Phase 1)** — Phase 2: event subscription sang
-  Notification (đổi Contracts, báo nhóm), xác minh email; Phase 3: introspect API key ở Gateway.
+  Notification (đổi Contracts, báo nhóm), xác minh email. (Introspect API key ở Gateway: **đã xong**.)
 - ~~Ingestion: Open-Meteo + WAQI client + simulated fallback.~~ **đã xong (Phase 1)** — đang
   publish `MeasurementRecorded` và Alert Worker đã nhận/xử lý end-to-end.
 - ~~Environmental: lưu time-series + GET current/historical.~~ **đã xong (Phase 1)** — Phase 2: retention, JWT, `activeAlerts`
@@ -572,6 +685,6 @@ build chết với `NETSDK1064: Package ... was not found`.
 - ~~Notification: template email, MailKit → MailHog, lưu lịch sử. Consume `AlertTriggered` +
   `CompositeAlertTriggered`.~~ **đã xong (Phase 1)** — Phase 2: nguồn subscription từ Identity, API đọc `notifications`
   cho Vue, (nếu thêm `AlertResolved` vào Contracts) mail hết cảnh báo.
-- Gateway: JWT validation + rate limit middleware + introspect API key. (Route `environmental` và `identity` đã đổi sang
-  `PathPattern "/api/v1/{**catch-all}"`.)
+- ~~Gateway: JWT validation + rate limit middleware + introspect API key.~~ **đã xong (Phase 1)** — allowlist 21 route, CORS, header, API key
+  (Tầng 2). Về sau: RS256, rate limit nhiều instance, TLS + HSTS, ngoại lệ CSP cho Swagger.
 - Frontend Vue 3 + Vite.
