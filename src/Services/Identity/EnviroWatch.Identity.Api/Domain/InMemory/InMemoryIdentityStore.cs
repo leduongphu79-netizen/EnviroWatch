@@ -1,6 +1,7 @@
 using EnviroWatch.Identity.Api.Domain.Accounts;
 using EnviroWatch.Identity.Api.Domain.ApiKeys;
 using EnviroWatch.Identity.Api.Domain.Subscriptions;
+using EnviroWatch.Identity.Api.Domain.SubscriptionSync;
 
 namespace EnviroWatch.Identity.Api.Domain.InMemory;
 
@@ -9,8 +10,9 @@ namespace EnviroWatch.Identity.Api.Domain.InMemory;
 /// nguyên tử, giới hạn subscription kiểm-và-chèn nguyên tử, xóa user thì xóa theo. Một khóa chung cho mọi thao tác — đủ cho test,
 /// không dùng ở production.
 /// </summary>
-public sealed class InMemoryIdentityStore : IUserStore, IRefreshTokenStore, ILoginThrottleStore, ISubscriptionStore, IApiKeyStore
+public sealed class InMemoryIdentityStore : IUserStore, IRefreshTokenStore, ILoginThrottleStore, ISubscriptionStore, IApiKeyStore, ISnapshotOutbox
 {
+    private readonly Dictionary<Guid, long> _publishedVersions = [];
     private readonly Dictionary<Guid, ApiKey> _apiKeys = [];
     private readonly Lock _gate = new();
     private readonly Dictionary<Guid, UserAccount> _users = [];
@@ -301,6 +303,48 @@ public sealed class InMemoryIdentityStore : IUserStore, IRefreshTokenStore, ILog
         lock (_gate)
         {
             return Task.FromResult(_apiKeys.Values.FirstOrDefault(k => k.KeyId == keyId));
+        }
+    }
+
+    // ---------------- outbox đồng bộ subscription ----------------
+
+    public Task<IReadOnlyList<PendingUser>> ReadPendingAsync(int limit, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            IReadOnlyList<PendingUser> pending = _users.Values
+                .Where(u => _publishedVersions.GetValueOrDefault(u.Id) < u.Version)
+                .OrderBy(u => u.Id)
+                .Take(limit)
+                .Select(u => new PendingUser(
+                    u.Id, u.Email, u.DisplayName, u.Status, u.Version,
+                    _subscriptions.Values
+                        .Where(s => s.UserId == u.Id)
+                        .Select(s => new PendingSubscription(s.RegionId, s.MinSeverity, s.RuleIds, s.Enabled))
+                        .ToList()))
+                .ToList();
+            return Task.FromResult(pending);
+        }
+    }
+
+    public Task MarkPublishedAsync(Guid userId, long version, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            if (_users.ContainsKey(userId) && _publishedVersions.GetValueOrDefault(userId) < version)
+            {
+                _publishedVersions[userId] = version;
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<long> CountPendingAsync(CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult((long)_users.Values.Count(u => _publishedVersions.GetValueOrDefault(u.Id) < u.Version));
         }
     }
 

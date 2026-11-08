@@ -32,6 +32,9 @@ public static class IdentityDbBootstrapper
           CONSTRAINT ck_users_email_normalized CHECK (email = lower(email) AND length(email) <= 254)
         );
 
+        -- Publisher hỏi mỗi vài giây; index chỉ chứa user đang chờ gửi nên không phải quét cả bảng.
+        CREATE INDEX IF NOT EXISTS ix_users_unpublished ON users (id) WHERE published_version < version;
+
         CREATE TABLE IF NOT EXISTS subscriptions (
           id            uuid        PRIMARY KEY,
           user_id       uuid        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
