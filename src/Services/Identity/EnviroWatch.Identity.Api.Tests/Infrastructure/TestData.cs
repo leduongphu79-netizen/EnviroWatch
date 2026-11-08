@@ -16,6 +16,11 @@ public static class TestData
 
     public const string Domain = "identity-test.test";
 
+    /// <summary>Đích không tồn tại: host thật dựng trong test không bao giờ được rơi về <c>appsettings.json</c> (trỏ vào identity_db và vhost "/" của máy dev).</summary>
+    public const string UnreachableDatabase = "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=1";
+
+    public const string UnreachableBroker = "rabbit.invalid";
+
     public static string Email(string local) => $"{local}@{Domain}";
 
     public static string UniqueEmail(string prefix = "u") => Email($"{prefix}{Guid.NewGuid():N}"[..20]);

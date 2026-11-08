@@ -8,6 +8,7 @@ using EnviroWatch.Identity.Api.Messaging;
 using EnviroWatch.Identity.Api.Tests.Infrastructure;
 using MassTransit;
 using MassTransit.Testing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -143,6 +144,19 @@ public class SubscriptionSyncHostingTests
         Assert.True(response.IsSuccessStatusCode);
         Assert.Empty(factory.Services.GetRequiredService<ITestHarness>().Published.Select<UserSubscriptionsSnapshot>());
         Assert.Equal(1, await factory.Store.CountPendingAsync(default)); // việc gửi thuộc về publisher nền
+    }
+
+    [Fact]
+    public void Test_host_has_no_route_to_the_default_database_or_broker()
+    {
+        using var factory = new IdentityApiFactory();
+        _ = factory.CreateClient();
+        using var scope = factory.Services.CreateScope();
+
+        Assert.Contains("Port=1", scope.ServiceProvider.GetRequiredService<Npgsql.NpgsqlDataSource>().ConnectionString);
+        Assert.Contains("Port=1", scope.ServiceProvider.GetRequiredService<EnviroWatch.Identity.Api.Data.IdentityDbContext>().Database.GetConnectionString());
+        Assert.Equal("loopback", scope.ServiceProvider.GetRequiredService<IBus>().Address.Scheme);
+        Assert.Same(factory.Store, scope.ServiceProvider.GetRequiredService<ISnapshotOutbox>());
     }
 
     [Theory]

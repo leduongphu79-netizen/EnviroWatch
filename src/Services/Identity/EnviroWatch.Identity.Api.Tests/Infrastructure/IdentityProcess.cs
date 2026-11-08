@@ -26,6 +26,12 @@ public static class IdentityProcess
         start.Environment.Remove("Jwt__SigningKey");
         start.Environment.Remove("JWT_SIGNING_KEY");
         start.Environment["ASPNETCORE_ENVIRONMENT"] = "Production";
+
+        // Mặc định an toàn, ca test ghi đè khi cần DB test: tiến trình lỡ khởi động được cũng không chạm dịch vụ đang chạy trên máy dev.
+        start.Environment["ASPNETCORE_URLS"] = "http://127.0.0.1:0";
+        start.Environment["ConnectionStrings__Default"] = TestData.UnreachableDatabase;
+        start.Environment["RabbitMq__Host"] = TestData.UnreachableBroker;
+
         foreach (var (k, v) in environment)
         {
             start.Environment[k] = v;

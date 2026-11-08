@@ -1,14 +1,18 @@
+using EnviroWatch.Identity.Api.Data;
 using EnviroWatch.Identity.Api.Domain;
 using EnviroWatch.Identity.Api.Domain.ApiKeys;
 using EnviroWatch.Identity.Api.Domain.InMemory;
+using EnviroWatch.Identity.Api.Domain.SubscriptionSync;
 using EnviroWatch.Identity.Api.Hosting;
 using MassTransit;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 
 namespace EnviroWatch.Identity.Api.Tests.Infrastructure;
 
@@ -74,6 +78,14 @@ public sealed class IdentityApiFactory : WebApplicationFactory<Program>
             Replace(services, _throttle);
             Replace(services, _subscriptions);
             Replace(services, _apiKeys);
+            services.RemoveAll<ISnapshotOutbox>();
+            services.AddSingleton<ISnapshotOutbox>(Store);
+
+            // Đích không tồn tại thay cho chuỗi kết nối của appsettings.json: test không có đường nào chạm identity_db.
+            services.RemoveAll<NpgsqlDataSource>();
+            services.AddSingleton(_ => NpgsqlDataSource.Create(TestData.UnreachableDatabase));
+            services.AddDbContext<IdentityDbContext>(o => o.UseNpgsql(TestData.UnreachableDatabase));
+
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Time);
 
