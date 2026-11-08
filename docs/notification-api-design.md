@@ -1,0 +1,465 @@
+# Notification API (thông báo in-app, chỉ-đọc) — Thiết kế
+
+> **Trạng thái: BẢN NHÁP Bước 1, CHỜ chủ dự án duyệt.** Chưa sửa code nào.
+> Khuôn mẫu: `docs/gateway-design.md` (§1 bảng route, §2 JWT, §3 `token_version`, §4 rate limit, §6 header), `docs/identity-api-design.md` (§6 JWT),
+> `docs/environmental-api-design.md` (khuôn 4 tầng, ProblemDetails), `docs/notification-service-design.md` (§4.1 bảng `notifications`).
+> Quy tắc làm việc: `docs/prompts/identity-api-phase1.md` (13 quy tắc) + an toàn Docker (không `down -v`, không prune, không recreate `postgres`, không
+> `docker compose config`), `.env` chỉ kiểm set / not-set, đo ổ C: trước / sau mỗi lần build (dừng nếu < 5 GB), scratch chỉ trong `.tmp/`, không push,
+> mọi test chạy tiến trình thật / host thật phải có database và vhost RabbitMQ RIÊNG.
+> **Không sửa:** Contracts, Identity, Alert, Ingestion, Environmental, `tools/`. **Được sửa:** Notification, Gateway (+ test), IntegrationTests,
+> `docker-compose.yml` / `.env.example` (chỉ biến môi trường và cổng), tài liệu. Không có giá trị bí mật nào trong tài liệu này; khóa chỉ được nhắc bằng **tên biến**.
+
+## 0. Hiện trạng (Bước 0, đọc ngày 2026-11-08, chưa sửa gì)
+
+| Hạng mục | Hiện có |
+|---|---|
+| Kiểu host | **Generic Host**: `Host.CreateApplicationBuilder`, SDK `Microsoft.NET.Sdk.Worker`, **không** có HTTP. `Program.cs` ~115 dòng: Serilog (overload `HostApplicationBuilder` của Common), `NpgsqlDataSource`, options + validator, MassTransit (3 consumer, 2 endpoint), `RetrySweeperService`; sau `Build()`: kiểm `IStartupValidator` (lỗi → một dòng `FTL`, mã 1), `NotificationDbBootstrapper`, seed / retire, rồi `host.RunAsync()` |
+| Có sẵn cho HTTP | `EnviroWatch.Common` có `FrameworkReference Microsoft.AspNetCore.App` (đó là lý do Dockerfile dùng `aspnet:10.0`), `UseEnviroWatchSerilog(WebApplicationBuilder)`, `ExceptionMiddleware`, `MapEnviroWatchHealth()`. **Chưa có** package JwtBearer |
+| Bảng `notifications` | Xem bên dưới. Tạo bởi `NotificationDbBootstrapper` (`CREATE TABLE IF NOT EXISTS`) |
+| Ai ghi | `PostgresNotificationStore.InsertPlannedAsync`: cho mỗi (người nhận, **đợt cảnh báo**) đúng **một** dòng `notifications` + một dòng `notification_deliveries` (email), `INSERT ... ON CONFLICT ON CONSTRAINT ux_notifications_alert_user DO NOTHING`, trong một giao dịch |
+| Ai đọc | **Không ai.** `read_at` và `ix_notifications_user_unread` có từ Phase 1 Bước 2 (commit `67d9088`) nhưng chưa code nào ghi / đọc `read_at` |
+| Dữ liệu thật | `notification_db.notifications`: **0 dòng**, 112 kB (chỉ bộ khung bảng + 4 index) |
+| Gateway | 21 route allowlist (6 Environmental ẩn danh + 15 Identity), 2 cluster; `ProxyTransforms` **xóa `Authorization`** cho mọi cluster khác `identity-cluster`; `RouteTableValidator` đòi route cần đăng nhập trỏ `identity-cluster` |
+| Tests hiện có | Notification 217, Gateway 283, IntegrationTests 154 |
+| Compose | `notification-worker`: không `ports`, không `ASPNETCORE_*`, không `Jwt__*`; `DOTNET_ENVIRONMENT: Production` |
+| Dockerfile | `aspnet:10.0`, `ENTRYPOINT dotnet EnviroWatch.Notification.Worker.dll` — **không cần đổi** |
+| Ổ C: | còn 6,5 GB (ngưỡng dừng 5 GB) |
+
+### 0.1 Schema `notifications` (thật, đọc từ `information_schema` của `notification_db`)
+
+| Cột | Kiểu | Null | Ghi chú |
+|---|---|---|---|
+| `id` | uuid | NO | PK; `Guid.NewGuid()` (sinh trong `AlertNotificationService`) |
+| `user_id` | uuid | NO | = `Subscription.UserId` = **Id người dùng của Identity** = claim `sub` của JWT. Không có FK (Notification không sở hữu người dùng) |
+| `subscription_id` | uuid | NO | `REFERENCES subscriptions(id)` (không `ON DELETE`; subscription **không bao giờ bị xóa**, chỉ "về hưu" — subscription-sync §4) |
+| `region_id` | uuid | NO | Guid của `RegionCatalog` |
+| `rule_id` | uuid | NO | Guid luật (bảng `AlertRuleDisplay`) |
+| `alert_since` | timestamptz | NO | `AlertKey.Since` = bắt đầu đợt cảnh báo |
+| `kind` | text | NO | `single` \| `composite` |
+| `severity` | text | NO | `warning` \| `critical` |
+| `title` | text | NO | = subject email đã làm sạch, ví dụ `[EnviroWatch] WARNING: Unhealthy air quality in Hanoi` |
+| `body` | text | NO | bản plain text không lời chào / chân thư (`EmailRenderer.InAppBody`) |
+| `payload` | jsonb | NO | `NoticePayload.ToJson`: `kind, ruleId, ruleCode, ruleName, severity, since, region{id,slug,name,country}, conditions[{metric,name,unit,value,threshold,comparator}], advice` |
+| `source_message_id` | uuid | YES | truy vết MassTransit — **nội bộ** |
+| `created_at` | timestamptz | NO | `TimeProvider.GetUtcNow()` của consumer lúc xử lý (= **thời điểm đến**, không phải thời điểm cảnh báo; khi xả backlog `created_at` ≫ `alert_since`) |
+| `read_at` | timestamptz | YES | NULL = chưa đọc. **Đã tồn tại** |
+
+Index / ràng buộc hiện có: `notifications_pkey (id)`; `ux_notifications_alert_user UNIQUE (rule_id, region_id, alert_since, user_id)`;
+`ix_notifications_user_unread (user_id, created_at DESC) WHERE read_at IS NULL`; `ix_notifications_subscription_rule (subscription_id, rule_id, region_id)` (cho cooldown).
+**Không có** index nào dẫn đầu bằng `user_id` cho "toàn bộ thông báo của tôi" (chỉ có phần chưa đọc).
+
+**Mỗi bản ghi = "người dùng U có một cảnh báo (luật R, vùng V, đợt bắt đầu S)".** Cảnh báo composite cũng là một dòng (`kind='composite'`, nhiều `conditions`).
+Dòng **luôn được tạo** kể cả khi email `suppressed` / `failed` / `rejected` (cooldown chỉ chặn mail — `NotificationPlanner`). Dòng chỉ được tạo cho người **đang đăng ký đúng vùng, đúng mức,
+đúng luật tại thời điểm xử lý**; không bù ngược lịch sử.
+
+**Nội dung hiển thị được:** tên luật, mức độ, vùng (tên, quốc gia), danh sách điều kiện (tên metric, đơn vị, giá trị, ngưỡng, so sánh), lời khuyên, thời điểm bắt đầu, thời điểm đến, trạng thái đọc,
+tiêu đề + thân đã render. **Không được lộ:** `user_id`, `subscription_id`, `source_message_id`, email / tên người nhận (nằm ở `notification_deliveries`, bảng này **không bao giờ** được join cho API).
+
+## 1. Endpoint (câu hỏi 1–6, 20)
+
+Đường nội bộ dưới `/api/v1`; công khai qua Gateway dưới `/api/notifications`. Mọi endpoint **cần JWT hợp lệ (bất kỳ vai trò nào)**; `user id` luôn là claim `sub`.
+
+| # | Công khai (Gateway) | Nội bộ | Mô tả |
+|---|---|---|---|
+| N1 | `GET /api/notifications?limit=&cursor=&unread=` | `GET /api/v1/notifications` | Danh sách của tôi, mới nhất trước |
+| N2 | `GET /api/notifications/unread-count` | `GET /api/v1/notifications/unread-count` | Số chưa đọc (cho huy hiệu) |
+| N3 | `POST /api/notifications/{id}/read` | `POST /api/v1/notifications/{id}/read` | Đánh dấu một thông báo đã đọc, **idempotent** |
+| N4 | `POST /api/notifications/read-all` | `POST /api/v1/notifications/read-all` | Đánh dấu đã đọc mọi thông báo **đến một mốc**, thân `{"upTo":"<id>"}` |
+
+Ngoài tầm Phase này: `GET /{id}` (danh sách đã đủ dữ liệu), xóa thông báo (retention lo), lọc theo vùng / mức, kênh push (SSE / WebSocket), cài đặt kênh.
+
+### 1.1 Phân trang: con trỏ (keyset), không dùng `page`/`offset`
+
+- Thứ tự cố định: `created_at DESC, id DESC` (tie-break bằng `id` vì hai dòng có thể trùng `created_at` đến micro giây).
+- `limit`: số nguyên **1..50, mặc định 20**; ngoài khoảng / không phải số → 400 `invalid-limit` (không lặng lẽ cắt: lỗi tích hợp phải thấy).
+- `cursor`: chuỗi **mờ** do server trả (`nextCursor`), client chỉ gửi lại nguyên văn. Nội dung: `base64url("v1." + created_at_micros + "." + id_N)`, tối đa 100 ký tự, parse chặt;
+  sai → 400 `invalid-cursor`. **Không ký**: con trỏ chỉ mang một VỊ TRÍ, `user_id` luôn từ token và nằm trong `WHERE`, nên con trỏ giả không bao giờ lộ dòng của người khác.
+- Truy vấn: `WHERE user_id=@u [AND read_at IS NULL] [AND (created_at,id) < (@c,@i)] ORDER BY created_at DESC, id DESC LIMIT @limit+1`; dòng thứ `limit+1` chỉ để biết còn trang sau
+  (`nextCursor: null` khi hết). Cursor không cần `COUNT(*)`.
+- `unread`: `true` | `false` (mặc định `false` = tất cả). Giá trị khác / lặp tham số → 400 `invalid-unread`.
+- **Vì sao keyset:** thông báo mới đến liên tục. Với `offset`, một thông báo mới chen vào đầu làm mọi trang sau lệch một dòng (trùng ở đầu trang kế); keyset ổn định theo vị trí. Offset sâu còn đắt (đọc rồi bỏ).
+- **Thay thế (page + pageSize):** dễ làm, có "trang 3 / 10", nhưng trùng / sót khi dữ liệu thay đổi và đòi `COUNT(*)`. Một chuông thông báo không cần nhảy tới trang N. Câu 2.
+
+### 1.2 `unread-count`
+
+`{"unread": 12, "capped": false}`. Đếm tối đa **1000** (`SELECT count(*) FROM (SELECT 1 ... LIMIT 1001)`); vượt thì `{"unread":1000,"capped":true}` (Vue hiện "1000+"). Lý do: chi phí đếm bị chặn
+dù một người không bao giờ đọc. Câu 6.
+
+### 1.3 Đánh dấu đã đọc
+
+- **N3:** `UPDATE notifications SET read_at=@now WHERE id=@id AND user_id=@u AND read_at IS NULL`, rồi trả dòng (một câu CTE). **Idempotent:** gọi lần hai không đổi `read_at` (giữ thời điểm đọc ĐẦU TIÊN).
+  Trả **200 + thông báo** (client cập nhật không cần tải lại; `readAt` luôn đúng). `id` không có / của người khác / không phải Guid → cùng **404** (§4.4). Thay thế: 204 không thân. Câu 5.
+- **N4:** `{"upTo": "<id>"}` bắt buộc; `id` là thông báo **của chính người gọi** mà client đã thấy (thường là phần tử đầu của danh sách vừa tải). Server tra khóa `(created_at,id)` của nó rồi
+  `UPDATE ... WHERE user_id=@u AND read_at IS NULL AND (created_at,id) <= (@c,@i)`. Trả `{"marked": n}` (200). Thông báo đến **sau** lần tải cuối có khóa lớn hơn nên **không bị đánh dấu nhầm**.
+  Id không có / của người khác → 404 như N3. Thiếu `upTo` hoặc thân sai → 400 `invalid-request`. **Không có chế độ "tất cả không giới hạn"**: đó chính là lỗi đua mà tham số này sinh ra để tránh.
+  Thay thế: `upTo` là mốc thời gian RFC 3339 (đơn giản cho client chỉ có huy hiệu, nhưng tie-break và độ chính xác micro giây dễ lệch; phải làm tròn). Câu 4.
+- Cả hai đều là `POST` có tác dụng phụ, **chỉ ảnh hưởng chính người gọi**; cùng một tài khoản đọc ở hai tab là bình thường.
+
+### 1.4 Mã trạng thái
+
+`200` thành công · `400` tham số / thân sai (ProblemDetails, `detail` viết sẵn, không phản chiếu input) · `401` không / sai JWT · `404` id không thuộc người gọi · `413` thân > 4 KB (Kestrel) ·
+`429` chỉ do Gateway · `500` qua `ExceptionMiddleware` (chỉ `type/title/status/traceId`). **Không có `403`**: chưa có quyền nào theo vai trò (mọi vai trò đọc thông báo của chính mình). Không `405` qua Gateway (method sai → 404 allowlist).
+
+## 2. Hình dạng phản hồi (whitelist — câu hỏi 7, 8)
+
+DTO viết tay (không serialize thẳng dòng DB / jsonb). camelCase, thời gian ISO 8601 UTC (`...Z`), `readAt: null` khi chưa đọc (trường luôn có mặt).
+
+```json
+{
+  "items": [
+    {
+      "id": "0b8e…",                       // notifications.id — cũng là tham chiếu in trong email
+      "kind": "single",                    // single | composite
+      "severity": "warning",               // warning | critical
+      "title": "[EnviroWatch] WARNING: Unhealthy air quality in Hanoi",
+      "body": "Unhealthy air quality has been detected in Hanoi, Vietnam.\n  Severity: …",
+      "region": { "slug": "hanoi", "name": "Hanoi", "country": "Vietnam" },
+      "rule":   { "id": "a1000001-…-0001", "code": "aqi-unhealthy", "name": "Unhealthy air quality" },
+      "conditions": [ { "metric": "aqi", "name": "AQI", "unit": "", "value": 162, "threshold": 151, "comparator": ">=" } ],
+      "advice": "Limit prolonged outdoor activity; …",
+      "since": "2026-11-08T08:15:00Z",     // alert_since — bắt đầu đợt
+      "createdAt": "2026-11-08T08:15:03Z", // lúc thông báo đến
+      "readAt": null
+    }
+  ],
+  "nextCursor": "djEu…"                     // null khi hết
+}
+```
+
+| Trường | Nguồn | Ghi chú |
+|---|---|---|
+| `id, kind, severity, title, body, since, createdAt, readAt` | cột | `kind` / `severity` chỉ ra các giá trị CHECK của DB |
+| `region.{slug,name,country}` | `RegionCatalog.FindById(region_id)` | Không lấy tên từ `payload` (giữ nguyên tắc "tên vùng từ catalog"). Id Guid vùng **không** trả (slug là khóa công khai). `region_id` lạ → `{slug:"unknown",name:"Unknown region",country:""}` + log Warning (không thể xảy ra với dữ liệu hợp lệ: Guid đông cứng, không dùng lại) |
+| `rule.{id,code,name}` | `AlertRuleDisplay.Find(rule_id)` | Id luật là dữ liệu công khai (`GET alert-rules` của Identity). Luật lạ → code `unknown-rule`, tên `Environmental alert` (như email) |
+| `conditions[]`, `advice` | `payload` | **Chiếu lại qua DTO có kiểu** (không chuyển nguyên jsonb): tối đa 8 điều kiện, `metric` ∈ `EnviroMetrics.All`, số hữu hạn, chuỗi qua `TextSanitizer`. `payload` hỏng / thiếu → `conditions: []`, `advice: ""` + log Warning (không có nội dung), dòng vẫn trả |
+
+**Không bao giờ có trong phản hồi:** `user_id`, `subscription_id`, `region_id` thô, `source_message_id`, `payload` thô, email / tên người nhận, trạng thái / chi tiết delivery email (`sent`, `suppressed`...), tên bảng, lỗi SQL.
+Có test "phản hồi chỉ chứa đúng tập khóa này" (so khóa JSON, không chỉ giá trị) và test chuỗi đánh dấu email / user id của dữ liệu thử không xuất hiện ở bất kỳ phản hồi nào.
+`title` + `body` là bản ĐÃ RENDER lúc tạo (lịch sử không đổi khi template đổi — notification-service-design §4.1); Vue có thể render tự do từ các trường có cấu trúc. Vue phải escape (mặc định `{{ }}` đã làm).
+
+## 3. Lược đồ dữ liệu (câu hỏi 18, 19)
+
+### 3.1 Cột
+
+`read_at` **đã có** → **không** thêm `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` (mã chết; mọi DB tạo từ Phase 1 Bước 2 trở đi có cột này, đã kiểm trên `notification_db`). Thay vào đó có test
+"bootstrapper trên DB Phase 0 (chỉ `SchemaMarkers`) và trên DB đã có bảng Phase 1 đều cho cột `read_at` kiểu `timestamptz NULL`". Nếu chủ dự án vẫn muốn `ADD COLUMN IF NOT EXISTS` làm đai an toàn thì thêm được (một dòng, không dấu ngoặc nhọn).
+
+### 3.2 Index (thêm vào cùng khối SQL của `NotificationDbBootstrapper`, `CREATE INDEX IF NOT EXISTS`; không có dấu ngoặc nhọn nào trong SQL — bài học `{read}`)
+
+```sql
+CREATE INDEX IF NOT EXISTS ix_notifications_user_created
+  ON notifications (user_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS ix_notifications_user_unread_keyset
+  ON notifications (user_id, created_at DESC, id DESC) WHERE read_at IS NULL;
+DROP INDEX IF EXISTS ix_notifications_user_unread;   -- bị thay thế (cùng cột chính, thiếu tie-break id)
+```
+
+- Hai cột sau `user_id` cùng hướng `DESC` để so sánh dòng `(created_at,id) < (@c,@i)` đi thẳng được vào index (so sánh dòng của Postgres dùng một chiều duy nhất).
+- Index chưa đọc dạng partial: nhỏ, và `unread-count` / `unread=true` / `read-all` chỉ quét phần chưa đọc; khi người dùng đọc dần thì dòng rời khỏi index.
+- `DROP INDEX IF EXISTS ix_notifications_user_unread`: bảng hiện 0 dòng nên miễn phí; giữ cả hai chỉ tốn ghi. Câu 18 (mặc định: bỏ).
+- **EXPLAIN dự kiến (kiểm ở Bước 2 trên DB test 200 000 dòng, kết quả báo lại, không hứa trước):**
+
+  | Truy vấn | Plan mong đợi |
+  |---|---|
+  | trang đầu `ORDER BY created_at DESC, id DESC LIMIT 21` | `Index Scan using ix_notifications_user_created`, **không** `Sort`, `rows=21` |
+  | trang kế (`(created_at,id) < (…)`) | cùng index, điều kiện nằm trong `Index Cond`, `rows≈21` kể cả ở độ sâu 100 000 |
+  | `unread=true` | `Index Scan using ix_notifications_user_unread_keyset` |
+  | `unread-count` | `Index Only Scan` / `Index Scan` trên index chưa đọc, dừng ở 1001 |
+  | N3 | `Index Scan using notifications_pkey`, `rows=1` |
+  | N4 | khóa `upTo` bằng PK; UPDATE quét index chưa đọc theo khoảng |
+
+  Nếu planner chọn Seq Scan / Sort ở quy mô thật → báo cáo và chỉnh index; không chỉnh số liệu cho đẹp.
+- Ghi: thêm 1 index nữa trên đường `INSERT` của consumer (nay 5 index sau khi bỏ 1 cũ + thêm 2); tải ghi ≤ vài trăm dòng mỗi đợt cảnh báo nên bỏ qua được.
+
+### 3.3 Kích thước và retention (chỉ thiết kế, Phase sau — câu 19)
+
+- Một dòng ≈ title ~90 B + body ~300–450 B + payload jsonb ~600–900 B + index ≈ **1,3–1,8 KB** (ước tính, **chưa đo**: bảng đang rỗng; Bước 2 đo trên dữ liệu thật tạo ra).
+- **Không bị cooldown chặn:** cooldown chỉ chặn mail; thông báo in-app mỗi đợt cảnh báo đều tạo. Luật dao động quanh ngưỡng tạo tối đa ~96 đợt / ngày / (luật, vùng, người) (chu kỳ ingest 15 phút).
+  Ước lượng thô: 1 000 người × 3 vùng × ~3 đợt/ngày ≈ 9 000 dòng/ngày ≈ 13–16 MB/ngày ≈ **~5 GB/năm** nếu không dọn.
+- Đề xuất retention (chưa code): dịch vụ nền trong Notification, mỗi ngày xóa theo lô nhỏ (`DELETE ... WHERE id IN (SELECT id ... LIMIT 1000)`): **đã đọc > 90 ngày**, **bất kỳ > 180 ngày**. `notification_deliveries` tự xóa theo (`ON DELETE CASCADE`) — đồng thời
+  giảm thời gian lưu email người nhận (đang là giới hạn đã biết). Cooldown chỉ nhìn 60 phút nên an toàn. Số liệu 90 / 180 là đề xuất để chủ dự án chỉnh.
+
+## 4. Kiểm JWT trong Notification (câu hỏi 12, 14, 15, 16)
+
+### 4.1 Tham số — **giống hệt** Identity `JwtSetup.CreateValidationParameters` và Gateway `GatewayJwt` (trừ bước DB)
+
+`ValidAlgorithms=[HS256]`, `ValidTypes=["JWT"]`, `RequireSignedTokens`, `ValidateIssuerSigningKey`, `ValidIssuer`/`ValidAudience` từ `Jwt:Issuer`/`Jwt:Audience`, `RequireExpirationTime`, `ValidateLifetime` bằng
+`LifetimeValidator` dùng `TimeProvider` của host (IdentityModel 8.0.1 không dùng `TimeProvider`; tự đòi có `exp`), `ClockSkew` = `Jwt:ClockSkew` (30 s, chặn 0..2 phút), `MapInboundClaims=false`, `NameClaimType="sub"`,
+`RoleClaimType="role"`, `IncludeErrorDetails=false`; `OnChallenge` ghi ProblemDetails + `WWW-Authenticate: Bearer` (không `error_description`). Sau chữ ký: đòi `sub` là Guid và `role` ∈ {user, developer, admin}
+(như Gateway) — sai hình dạng → 401. `role` **không** dùng để phân quyền ở đây (mọi vai trò đọc thông báo của mình); chỉ kiểm hợp lệ. **Không** đòi / kiểm `tv`.
+
+### 4.2 Khóa ký lúc khởi động
+
+| Tình huống | Hành vi | Lý do |
+|---|---|---|
+| `Jwt:SigningKey` **rỗng / chỉ khoảng trắng** | Service **chạy**; **API tắt**: không `AddAuthentication`, không map `/api/v1/*` (404), consumer + sweeper + `/health` hoạt động bình thường; **một** dòng `Warning` "Notification API disabled: Jwt:SigningKey (JWT_SIGNING_KEY) is not set; alert consumers keep running" | Đường gửi email (an toàn người dùng) **không được phụ thuộc** vào một khóa chỉ cần cho API đọc. Cùng tinh thần `INTERNAL_API_KEY` rỗng của Identity (endpoint không map) |
+| Có giá trị nhưng placeholder / không base64 / < 32 byte / < 16 giá trị byte khác nhau | **Từ chối khởi động**: đúng một dòng `FTL` nêu TÊN khóa + lý do (không giá trị, không độ dài thật), mã thoát 1 | Quy tắc chung của Identity / Gateway; một khóa yếu còn tệ hơn không có khóa |
+| `Jwt:Issuer` / `Jwt:Audience` rỗng **khi khóa có giá trị** | Từ chối khởi động (như trên) | |
+| `ClockSkew` ngoài 0..2 phút | Từ chối khởi động (khi API bật) | |
+
+Cùng `IValidateOptions<JwtOptions>` + `IStartupValidator` trước khi chạy như Gateway / Identity. Đánh đổi (nêu ở §11): **khóa yếu làm chết cả đường email**; chấp nhận vì Identity và Gateway cũng không chạy với khóa ấy, nên hệ thống đã hỏng ở chỗ khác.
+Thay thế (không chọn): khóa yếu cũng chỉ tắt API + `Error` log, consumer vẫn chạy — an toàn hơn cho email nhưng che lỗi cấu hình (một dịch vụ "chạy" mà API 404).
+
+### 4.3 Giữ ba bản sao đồng bộ
+
+| Phương án | Ưu | Nhược |
+|---|---|---|
+| **A. Sao chép sang Notification + mở rộng test đối chiếu (đề xuất, câu 14)** | Không đụng Common / Identity / Gateway; cùng khuôn Gateway↔Identity đã chạy tốt; đúng ràng buộc "Identity: KHÔNG sửa" | Ba bản mã. Test đối chiếu là thứ duy nhất giữ chúng khớp |
+| B. Chuyển `JwtSigningKeyRules` + tham số kiểm lên `EnviroWatch.Common` | Một bản | **Bị ràng buộc chặn:** phải sửa Identity (và Gateway); kéo `JwtBearer` + IdentityModel vào Common = vào cả Alert / Ingestion worker |
+| C. Notification tham chiếu project Identity.Api / Gateway | Một bản | Kéo Npgsql, BCrypt, YARP... Loại (như gateway-design §2.3) |
+
+**Test đối chiếu (A):** `NotificationIdentityCrossCheckTests` trong `tests/EnviroWatch.IntegrationTests` (ProjectReference tới Notification **đã có**): cùng bộ ca khóa (rỗng, khoảng trắng, từng từ placeholder, hai placeholder chính xác,
+không base64, 31 / 32 byte, 15 / 16 giá trị khác nhau, khóa ngẫu nhiên 16 / 32 / 48 / 64 byte) → **cùng chấp nhận / cùng từ chối và cùng lý do**; `ValidAlgorithms`, `ValidTypes`, `ClockSkew` mặc định, `RequireSignedTokens`, tên claim,
+tập vai trò, tên khóa cấu hình bằng nhau; một token do **Identity thật** phát hành (khóa sinh lúc chạy) được Notification chấp nhận; token `alg=none`/HS512/hết hạn/sai issuer bị cả hai loại như nhau. Bộ ca khóa của
+`GatewayIdentityCrossCheckTests` được tách ra một helper dùng chung (`JwtKeyCorpus`) để **cả ba** dùng cùng dữ liệu (sửa một file hiện có trong IntegrationTests — nằm trong phạm vi cho phép). Gateway ≡ Notification suy ra qua Identity.
+
+### 4.4 Phản hồi lỗi xác thực / thống nhất
+
+| Tình huống | Mã | Ghi chú |
+|---|---|---|
+| Thiếu / sai / hết hạn / sai chữ ký / sai issuer, audience / `alg` lạ / sai hình dạng claim | **401** `unauthorized` + `WWW-Authenticate: Bearer` | Cùng một thân cho mọi lý do (lý do chỉ ở log nội bộ, không bao giờ token) |
+| Nhiều header `Authorization`, scheme khác `Bearer`, token rỗng | 401 | |
+| `id` không tồn tại **hoặc** thuộc người khác **hoặc** không phải Guid | **404** `notification-not-found`, **thân y hệt** | Một câu `WHERE id=@id AND user_id=@u` cho cả hai ca nên không có nhánh dò. Chọn 404 thay 403 vì 403 xác nhận "id này có thật" |
+| Không có quyền theo vai trò | (không xảy ra) | |
+
+Chưa kiểm chứng: **thời gian** phản hồi 404 của id lạ vs id người khác — cùng một câu SQL nên kỳ vọng như nhau, đo ở Bước 3 (số đo cục bộ, không phải chứng minh; như mục "thời gian phản hồi email" của Identity). Id sinh bằng `Guid.NewGuid()` (không đoán được).
+
+### 4.5 Giới hạn `token_version` (như gateway-design §3) và mức chấp nhận đề xuất
+
+Notification **không có** `token_version` / `active` của Identity (không có DB đó; Identity và Contracts đóng băng nên không thêm endpoint hay event). Hệ quả: token đã bị thu hồi (đổi mật khẩu, đổi vai trò, vô hiệu hóa,
+phát hiện dùng lại refresh token) vẫn **đọc và đánh dấu đã đọc thông báo CỦA CHÍNH NGƯỜI ĐÓ** tới khi hết hạn: **tối đa 15 phút 30 giây** (900 s + 30 s skew). Vẫn qua được Gateway lẫn Notification.
+
+| Khả năng của kẻ giữ token bị thu hồi | Mức độ |
+|---|---|
+| Đọc thông báo của chính tài khoản đó (nội dung: cảnh báo môi trường công khai + **vùng nào tài khoản theo dõi**) | Thấp. Dữ liệu môi trường vốn công khai; chỉ lộ thêm "tài khoản này theo dõi vùng nào" |
+| Đánh dấu đã đọc (che huy hiệu của người thật) | Rất thấp; không xóa, không sửa nội dung, người thật vẫn thấy trong danh sách |
+| Đọc thông báo của người khác, ghi vào dữ liệu khác | **Không** (cấu trúc, §5.5) |
+| Mọi thứ cần Identity (đổi mật khẩu, subscription, API key) | **Không** — Identity vẫn kiểm `tv` ở mọi `/me/*` |
+
+| Phương án | Đánh đổi |
+|---|---|
+| **A. Chấp nhận + ghi tài liệu + test chứng minh phạm vi (đề xuất, câu 16)** | Không thêm phụ thuộc; cửa sổ ≤ 15′30″ chỉ ảnh hưởng thông báo của chính chủ token |
+| B. Notification gọi Identity introspect token | Cần endpoint mới ở Identity (**cấm sửa**) + phụ thuộc runtime Notification → Identity |
+| C. Event `UserSessionRevoked` | Cần sửa Contracts + Identity (**cấm**) |
+| D. Dùng cờ `Active` đã có trong `UserSubscriptionsSnapshot`: lưu `active` theo user ở `subscription_sync_state`, API từ chối user đã `Active=false` | Làm được trong phạm vi hiện tại, thu hẹp cửa sổ cho ca **vô hiệu hóa** xuống ~5 s; **không** phủ đổi mật khẩu / đổi vai trò / reuse refresh; thêm một lần đọc PK mỗi request và một cột. Để Phase sau nếu cần |
+
+## 5. Chuyển Notification sang host có HTTP (câu hỏi 11, 12, 13)
+
+### 5.1 Thay đổi host
+
+- `Microsoft.NET.Sdk.Worker` → **`Microsoft.NET.Sdk.Web`** (như Identity / Environmental / Gateway; **không** thêm package nào vì ASP.NET shared framework đã vào qua Common). `Host.CreateApplicationBuilder` → `WebApplication.CreateBuilder`;
+  `host.RunAsync()` → `app.Run()`. Giữ nguyên: MassTransit (3 consumer, 2 endpoint), `RetrySweeperService`, validator options, khối bootstrap / seed / retire **trước** `Run` (nên schema có trước khi bus nhận message),
+  thứ tự đăng ký. **Tên project / assembly giữ `EnviroWatch.Notification.Worker`** (đổi tên kéo theo sln, Dockerfile, IntegrationTests, CLAUDE.md; "Worker" nay chỉ là tên lịch sử) — câu 13.
+- Làm thành **commit riêng, hành vi-bảo toàn** (chưa có endpoint, chưa JWT): 217 test hiện có phải xanh nguyên vẹn và container phải bind lại đúng queue trước khi thêm API.
+- Serilog: overload `WebApplicationBuilder` của Common gán `Log.Logger` tĩnh (khác overload `HostApplicationBuilder`). Test nào đếm log phải chạy trong **collection không song song** (đã biết ở Gateway). Kiểm lại `LogLeakTests` / `CapturingLoggerProvider` sau đổi.
+- **Chưa kiểm chứng:** `WebApplicationFactory` dừng entry point ngay sau `Build()` (Gateway ghi nhận như vậy), nghĩa là khối bootstrap / seed sau `Build()` KHÔNG chạy trong test host — test API gọi bootstrapper tường minh trên `notification_test_<guid>`, và cần một test tiến trình thật để chứng minh khối đó vẫn chạy trong production.
+
+### 5.2 Pipeline (thứ tự là một phần của thiết kế bảo mật)
+
+`ExceptionHandler (Common)` → `ResponseHeaders (nosniff; no-store cho /api)` → `Routing` → `Authentication` → `Authorization` → endpoints. `/health` và `/` ẩn danh (ngoài group). **Cả group `/api/v1` gọi `.RequireAuthorization()` ngay trên group**,
+nên endpoint thêm sau mặc định cần đăng nhập (có test "mọi endpoint dưới `/api/v1` không token → 401" duyệt qua `EndpointDataSource`, không liệt kê tay).
+
+### 5.3 Cổng, health, giới hạn
+
+- Container nghe `http://+:8080` (`ASPNETCORE_URLS`). **Cổng host: đề xuất publish `5003`** (`NOTIFICATION_API_PORT`, như 5001 / 5002) — câu 11. Đánh đổi: thêm một đường đi vòng Gateway ở dev (bỏ qua rate limit / CORS / allowlist; **không** bỏ qua JWT vì Notification tự kiểm;
+  cùng giới hạn đã ghi cho 5001 / 5002). Lợi: kiểm riêng JWT của Notification ở Bước 3 bằng curl thẳng, đúng khuôn các service trước, không cần kéo image công cụ. Thay thế: không publish (bề mặt nhỏ hơn) — Bước 3 khi đó chỉ kiểm qua Gateway
+  và bằng `docker exec`; production **phải** bỏ publish cổng service dù chọn gì.
+- `/health`: liveness (Common), **không** phản ánh bus / DB (nhất quán Identity, đã ghi trong giới hạn đã biết). Compose không có `healthcheck` cho service .NET (image `aspnet` không có curl) — như các service khác.
+- Kestrel: `AddServerHeader=false`; `MaxRequestBodySize = 4 KB` (thân lớn nhất là `{"upTo":"<guid>"}`); `MaxRequestLineSize` mặc định (cursor ≤ 100 ký tự); `RequestHeadersTimeout` mặc định.
+- Truy vấn API đặt `CommandTimeout = 5 s` (consumer dùng chung `NpgsqlDataSource`; API không được giữ kết nối lâu).
+- Header phản hồi của service: `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` + `Pragma: no-cache` cho mọi phản hồi dưới `/api` (dữ liệu cá nhân); phần còn lại (`Referrer-Policy`, `X-Frame-Options`, CSP) do Gateway đặt như hiện nay.
+- Không CORS ở service (trình duyệt đi qua Gateway).
+- Rate limit: **ở Gateway**, policy `account` (120 / phút / `sub`) — câu 10 hỏi có cần policy riêng cho huy hiệu thăm dò. Một tab thăm dò 30 s ≈ 2 yêu cầu / phút; ngân sách `account` chung với `/me/*` đủ cho vài tab. Service không có limiter (truy vấn rẻ, trang ≤ 50, đã có index).
+- Log: **không** ghi query string, cursor, token, thân, `Authorization`; `Microsoft` ≥ Warning (đã có trong `appsettings.json`) nên không có dòng truy cập mặc định của ASP.NET; service **không** thêm access log (Gateway đã có một dòng mỗi request: route, mã, danh tính). Chỉ ghi: Warning khi
+  bỏ qua payload hỏng / region lạ (không nội dung), Information khi API tắt vì thiếu khóa. Có `LeakTests` (§8).
+
+### 5.4 Cấu trúc code dự kiến (4 tầng, khuôn Environmental / Identity)
+
+```
+Domain/Inbox/     InboxCursor, InboxItem (+mapper whitelist), InboxPage, IInboxStore, InboxService, InMemory/InMemoryInboxStore   # thuần
+Data/             PostgresInboxStore (Npgsql trực tiếp), NotificationDbBootstrapper (+2 index)
+Hosting/          InboxEndpoints, ProblemResults, ResponseModels, CurrentUser, NoStoreHeaders
+Hosting/Security/ JwtSetup (tham số kiểm), JwtSigningKey, JwtClaims
+JwtOptions.cs     JwtOptions + JwtOptionsValidator + JwtSigningKeyRules   # bản sao có test đối chiếu
+```
+
+`IInboxStore` **tách khỏi** `INotificationStore` (đường gửi mail) để không động tới 217 test hiện có và để chặn lẫn lộn trách nhiệm. Mọi phương thức của `IInboxStore` nhận `Guid userId` ở tham số đầu và là thứ duy nhất đưa vào `WHERE user_id = @user`.
+
+### 5.5 IDOR bằng cấu trúc
+
+1. `userId` chỉ đến từ claim `sub` của principal đã xác thực (`CurrentUser`); **không** có route / query / thân nào có `userId` (DTO thân không có trường đó; trường lạ bị bỏ qua và có test gửi `userId` của người khác ở route, query và thân).
+2. Mọi câu SQL có `user_id = @user` (không có "bỏ điều kiện khi admin").
+3. `id` / `upTo` của người khác cho cùng 404 như id không tồn tại.
+4. Test cấu trúc: duyệt `IInboxStore` bằng reflection → mọi phương thức có `Guid userId` đứng đầu; duyệt `EndpointDataSource` → mọi endpoint `/api/v1` có `IAuthorizeData`.
+5. Thử đột biến bỏ `user_id=@user` ở từng câu SQL → test IDOR phải đỏ (§8).
+
+## 6. Gateway (câu hỏi 1, 10, 17)
+
+### 6.1 Route mới (đúng khuôn route Identity: `Methods` cố định, `PathPattern` vào `/api/v1/`, `AuthorizationPolicy`, `RateLimiterPolicy` tường minh)
+
+| Route YARP | Method | `Match.Path` | `PathPattern` | Xác thực | Hạn mức |
+|---|---|---|---|---|---|
+| `notif-list` | GET | `/api/notifications` | `/api/v1/notifications` (giữ query) | `gateway-user` | `account` |
+| `notif-unread-count` | GET | `/api/notifications/unread-count` | `/api/v1/notifications/unread-count` | `gateway-user` | `account` |
+| `notif-read` | POST | `/api/notifications/{id}/read` | `/api/v1/notifications/{id}/read` | `gateway-user` | `account` |
+| `notif-read-all` | POST | `/api/notifications/read-all` | `/api/v1/notifications/read-all` | `gateway-user` | `account` |
+
+**Tổng 21 → 25 route.** `read-all` (literal) và `{id}/read` (hai đoạn) không giao nhau. Không route nào nhận `X-Api-Key` (không có metadata `Gateway.ApiKey` → 401 `credential-not-accepted`, không gọi introspect) và không route nào bỏ qua `Authorization`.
+Đường / method khác dưới `/api/notifications/**` (kể cả `/health`, `/internal/...`, `DELETE`) → cùng 404 allowlist.
+Cluster mới `notification-cluster` → `http://notification-worker:8080/`, `ActivityTimeout` 10 s (dev: `appsettings.Development.json` thêm `localhost:5003`). CORS **không đổi** (đã có `POST`, `Authorization`, `Content-Type`).
+`depends_on` của gateway thêm `notification-worker: service_started`.
+
+### 6.2 `Authorization` chuyển tiếp cho cluster này — thay đổi có chủ đích ở `ProxyTransforms`
+
+Hiện: `if (clusterId != IdentityCluster) headers.Authorization = null`. Đổi thành: **chỉ xóa khi cluster không tự kiểm JWT**; chuyển tiếp cho `identity-cluster` và `notification-cluster` (Notification tự kiểm lại, không tin Gateway — cổng 5003 publish ở dev).
+Các header `X-User-*`, `X-Internal-*`... vẫn bị xóa nên Notification không có header danh tính nào để tin dù muốn.
+
+### 6.3 Bất biến `RouteTableValidator` — **yếu đi, phải nói thẳng**
+
+Bất biến cũ (design §3): "route cần đăng nhập ⇒ `identity-cluster`, nơi DUY NHẤT kiểm `token_version`". Notification **không** kiểm `token_version` (§4.5), nên bất biến cũ không còn đúng với lý do ban đầu của nó. Đề xuất thiết kế lại:
+
+> **Route cần đăng nhập ⇒ cluster thuộc tập `SelfAuthenticatingClusters` = {`identity-cluster`, `notification-cluster`}** — cluster mà service **tự kiểm JWT** (cùng tham số, có test đối chiếu) và không tin header danh tính. Gateway không bao giờ là lớp kiểm duy nhất.
+
+Điều bất biến này **còn** đảm bảo: đích có tự kiểm chữ ký, issuer, audience, hạn → route cần đăng nhập không bao giờ trỏ vào Environmental (công khai, xóa `Authorization`) hay service chỉ tin Gateway.
+Điều nó **không** còn đảm bảo: thu hồi tức thì (`tv`); với `notif-*` cửa sổ là ≤ 15′30″ (§4.5). Bảng trong gateway-design §3 thêm 4 dòng N1–N4 "Không ai kiểm `tv`".
+`SelfAuthenticatingClusters` là **hằng trong mã** (`RouteFacts`), không phải metadata cấu hình: thêm cluster vào tập đòi sửa mã + test (nếu để cấu hình thì ai sửa `appsettings.json` cũng làm yếu bất biến). Thay thế: cờ trong `Clusters:*:Metadata` — linh hoạt hơn nhưng đúng loại "thêm do quên" mà allowlist sinh ra để chặn.
+
+### 6.4 Thay đổi test Gateway
+
+`RouteTableTests`: `Assert.Equal(21, ...)` → 25; `Every_route_that_needs_a_login_targets_identity` → "mọi route cần đăng nhập trỏ tới cluster trong `SelfAuthenticatingClusters`" **và** khẳng định chính xác tập route nào thuộc cluster nào (identity ↔ `id-*`, notification ↔ `notif-*`); ca `BrokenRoutes`
+(`gateway-user` trên `env-regions`) vẫn phải làm khởi động từ chối với thông điệp mới; thêm ca "route `gateway-user` trỏ tới cluster lạ" từ chối. `AuthorizationMatrixTests`: 4 route × {ẩn danh → 401, token sai / hết hạn → 401, user / developer / admin → chuyển tiếp, API key → 401 không introspect, method sai → 404}.
+`HeaderTests`: `Authorization` **tới** notification, **không** tới environmental; `X-User-*` vẫn bị xóa. `RateLimitTests`: `account` áp cho `notif-*`. `StubDestination` / `GatewayFactory`: thêm đích giả cho cluster mới. `ConfigurationTests`: cluster thiếu `ActivityTimeout` → từ chối.
+
+## 7. Compose / `.env.example` (chỉ biến môi trường và cổng)
+
+`notification-worker` thêm (không đụng cấu hình hiện có):
+
+```yaml
+ASPNETCORE_ENVIRONMENT: Production
+ASPNETCORE_URLS: http://+:8080
+Jwt__SigningKey: ${JWT_SIGNING_KEY:-}     # cùng biến Identity / Gateway; rỗng → API tắt, email vẫn chạy (§4.2)
+Jwt__Issuer: ${JWT_ISSUER:-envirowatch}
+Jwt__Audience: ${JWT_AUDIENCE:-envirowatch-clients}
+ports:
+  - "${NOTIFICATION_API_PORT:-5003}:8080"   # nếu duyệt publish (câu 11)
+```
+
+`gateway`: `depends_on` + `notification-worker`. `.env.example`: thêm `NOTIFICATION_API_PORT=5003` ở nhóm cổng host; chú thích nhóm JWT sửa thành "Identity, Gateway, Notification". **Không** có bí mật mới; `.env` thật không đụng (người dùng chưa đặt `NOTIFICATION_API_PORT` thì `:-5003` lo).
+`appsettings.json` của Notification thêm `Jwt:Issuer`, `Jwt:Audience`, `Jwt:ClockSkew` (không bao giờ `SigningKey` — có test đọc file thật và đỏ nếu thấy khóa này, như Identity / Gateway). Không cấu hình mới khác. Không `docker compose config`, không recreate `postgres`.
+
+## 8. Kế hoạch test (Bước 2) và kiểm container (Bước 3)
+
+### 8.1 Package (xin duyệt — quy tắc 2; câu 12)
+
+| Package | Version | Project | Dung lượng | Ghi chú |
+|---|---|---|---|---|
+| `Microsoft.AspNetCore.Authentication.JwtBearer` | **10.0.0** (đúng bản Gateway / Identity) | `Notification.Worker` | gói 254 KB (+ IdentityModel 8.0.1 ~4 MB giải nén) | **Đã có trong cache NuGet** (`~/.nuget/packages`): restore không cần tải. Thêm ~vài MB DLL vào image |
+| `Microsoft.AspNetCore.Mvc.Testing` | **10.0.0** (đúng bản Environmental / Identity / Gateway tests) | `Notification.Worker.Tests` | gói 327 KB (+ `TestHost` 298 KB) | **Đã có trong cache** |
+
+Không package nào khác. Không `dotnet-ef`, không công cụ cài vào hệ thống. Sau khi duyệt chạy `dotnet list package --vulnerable` cho cả hai project.
+
+### 8.2 Bước 2 — test (ước lượng, chưa chạy; số thật báo lại)
+
+| Nhóm | Nội dung chính | Ước lượng |
+|---|---|---|
+| Quy tắc khóa + options | rỗng → API tắt; placeholder / ngắn / không base64 / ít byte khác nhau / thiếu Issuer → từ chối; `appsettings.json` thật không có `SigningKey`; ClockSkew biên | ~30 |
+| JWT (WAF, `TimeProvider` điều khiển) | hết hạn đúng biên skew, sai chữ ký, `alg=none`, HS384/512, RS256, sai issuer / audience, `typ` lạ, thiếu / sai `sub` / `role`, nhiều `Authorization`, scheme `Basic`, token rỗng, token Gateway-style có `tv` thừa; 401 cùng một thân, không `error_description` | ~35 |
+| Endpoint (WAF + `InMemoryInboxStore`) | danh sách (thứ tự, `limit` biên 0/1/50/51, `cursor` hỏng, `unread`), `nextCursor`, đếm (trần 1000), N3 idempotent (`readAt` giữ lần đầu), N4 (`upTo` đúng / lạ / của người khác / thiếu; thông báo đến sau không bị đánh dấu), 404 thân giống nhau, whitelist khóa JSON, không rò id nội bộ / email, header `no-store` + `nosniff`, thân > 4 KB → 413, **mọi endpoint `/api/v1` không token → 401** (duyệt `EndpointDataSource`) | ~55 |
+| IDOR | A không đọc / đánh dấu / đếm / `upTo` được dữ liệu của B; gửi `userId` giả ở route, query, thân bị bỏ qua; reflection `IInboxStore` | ~12 |
+| Store trên Postgres thật (`notification_test_<guid>`, có `SchemaMarkers`) | bootstrapper ×3 (DB Phase 0, DB Phase 1, lặp); cột `read_at`; bỏ index cũ; keyset trên dữ liệu có `created_at` trùng, thêm dòng giữa các trang không trùng / sót; N3 / N4 nguyên tử khi đua; **EXPLAIN** trên 200 000 dòng (không Sort / Seq Scan); tương đương InMemory ↔ Postgres | ~25 |
+| Tiến trình thật `EnviroWatch.Notification.Worker.dll` (DB + vhost RIÊNG hoặc đích không tồn tại) | khóa xấu → mã 1, đúng một `FTL`, giá trị 0 lần; khóa rỗng → chạy, API 404, một Warning, consumer bind queue; khối bootstrap / seed vẫn chạy trong production | ~8 |
+| Rò rỉ log (`LeakTests`, collection không song song, có **đối chứng**) | Trace mọi category: 0 dòng chứa token, khóa ký, email đầy đủ, cursor, chuỗi đánh dấu trong query / thân | ~4 |
+| Hành vi-bảo toàn sau đổi host | 217 test cũ xanh nguyên vẹn | 217 |
+| IntegrationTests | `NotificationIdentityCrossCheckTests` + helper `JwtKeyCorpus` dùng chung với Gateway↔Identity (~60 ca theo corpus) | ~60 |
+| Gateway | xem §6.4 | ~40 |
+
+Test chạy host / tiến trình thật dùng **database và vhost riêng** hoặc đích không tồn tại (như `EnvironmentalApiFactory.UnreachableDatabase`): không bao giờ rơi về `appsettings.json` (sự cố N17).
+
+### 8.3 Thử đột biến (sửa tạm → test phải ĐỎ → khôi phục → kiểm SHA-256 mọi file nguồn đã chạm)
+
+Dự kiến **≥ 30** (mã xác thực / phân quyền, quy tắc 13). Tầng Notification: bỏ `user_id=@user` khỏi từng câu SQL (list, count, N3, N4 — 4 đột biến); lấy `userId` từ query thay vì claim; bỏ `AND read_at IS NULL` ở N3 (idempotency);
+đổi `<=` thành `<` / `>=` ở N4; bỏ cận `upTo`; đổi `<` thành `<=` ở cursor và bỏ tie-break `id`; bỏ trần `limit`; `ValidAlgorithms` cho mọi thuật toán; `ValidateIssuer` / `ValidateAudience` / `RequireSignedTokens` = false; `LifetimeValidator` luôn đúng; skew 5 phút;
+bỏ kiểm `sub` Guid / `role`; `OnChallenge` lộ lý do; bỏ `.RequireAuthorization()` trên group; khóa rỗng mà vẫn map endpoint; bỏ kiểm placeholder / byte tối thiểu; 404 của id người khác thành 403; response thêm `user_id`; bỏ `no-store`; bỏ index mới (EXPLAIN đỏ).
+Tầng Gateway: policy `anonymous` trên `notif-*`; không chuyển `Authorization` cho notification; chuyển `Authorization` cho environmental; thêm `environmental-cluster` vào tập tự kiểm; method rộng hơn; sai `RateLimiterPolicy`; metadata API key trên `notif-*`.
+Báo số đột biến, số đỏ, và đột biến sống (kèm lý do nếu tương đương).
+
+### 8.4 Bước 3 — kiểm container (dừng sau MỖI giai đoạn; đo ổ C: trước / sau mỗi `build`, dừng nếu < 5 GB)
+
+Dữ liệu thử chỉ `@test.invalid`, dọn bằng `DELETE` có điều kiện (in số dòng trước khi xóa, không `TRUNCATE`); mail thử trong MailHog xóa **theo ID**, không bao giờ xóa hàng loạt; bốn database về đúng baseline.
+
+- **3a — khởi động.** Build + `up -d` chỉ `notification-worker` và `gateway` (không recreate `postgres`). Bootstrapper trên `notification_db` đã có bảng Phase 1: thêm 2 index, bỏ index cũ, restart ×2 ổn; queue `notification-alerts` và
+  `notification-user-subscriptions` vẫn bind; `/health` 200 ở 5003 và Gateway; `.env`: chỉ kiểm `JWT_SIGNING_KEY` set / not-set. Khóa xấu / placeholder / rỗng bằng container tạm (`docker compose run --rm --no-deps -e ...`)
+  trên **DB `notification_test_<guid>` và vhost `envirowatch-test-<guid>` riêng**: mã 1 + một `FTL`; rỗng → API 404 + consumer bind. Đếm rò rỉ log **trước** khi tạo lại container (bài học Gateway 3b).
+- **3b — API thật, trực tiếp 5003 và qua Gateway 5000.** Đăng ký hai tài khoản A, B; đăng nhập; PUT subscription; tạo thông báo bằng `node tools/publish-event.mjs alert|composite` (**KHÔNG** `measurement`, bài học backlog);
+  liệt kê, đếm, N3 (gọi 2 lần, `readAt` giữ nguyên), N4, IDOR hai chiều (404 thân giống id ngẫu nhiên), phân trang `limit=2` đi hết (không trùng / sót) trong lúc publish thêm, lỗi 400 / 401 / 413, route lạ, `X-Api-Key` → 401, token hết hạn bằng Identity tạm `Jwt__AccessTokenLifetime=00:01:00` (401 ở Gateway **và** ở 5003 ~ +90 s), token đã thu hồi (đổi mật khẩu) đọc được thông báo CỦA MÌNH tới hết hạn nhưng `/me` 401 (chứng minh §4.5). 
+- **3c — kịch bản đầy đủ và số đo.** Đăng ký → đăng nhập → đăng ký Hà Nội → publish `alert` + `composite` → thông báo xuất hiện (cả khi mail `suppressed` do cooldown) → đọc → đếm → đọc tất cả; publish lại ×3 không thêm dòng; số đo độ trễ (≥ 100 mẫu mỗi endpoint, qua Gateway, trung vị / p95, ghi độ phân giải đo);
+  `EXPLAIN` thật trên `notification_db` + trên DB test 200 000 dòng; đối chiếu `notifications.read_at` trong DB với phản hồi API; đếm rò rỉ log (khóa JWT, `INTERNAL_API_KEY`, token, email, cursor) **bên trong container**, chỉ in con số, có đối chứng; so baseline bốn database; ổ C: trước / sau.
+
+## 9. Phạm vi từng tầng, thứ tự commit
+
+| Tầng | Nội dung | Ghi chú |
+|---|---|---|
+| 1 — Notification | host Web, JWT, `IInboxStore` (+InMemory, +Postgres), 2 index, 4 endpoint, ProblemDetails, test | Không động `INotificationStore`, consumer, sweeper |
+| 2 — Gateway | 4 route, cluster, `SelfAuthenticatingClusters`, `ProxyTransforms`, test | Không đụng Identity / Environmental route |
+| 3 — Ghép | compose, `.env.example`, `NotificationIdentityCrossCheckTests` + `JwtKeyCorpus`, tài liệu, kiểm container | `CLAUDE.md` cập nhật ở commit **cuối, riêng** (đổi quyết định kiến trúc số 2 cho Notification, port map, số test, mục mới) |
+
+Thứ tự commit (nhỏ, tách theo bước):
+
+1. `docs(notification-api): thiet ke Buoc 1` ← **commit này, rồi DỪNG chờ duyệt**
+2. `chore(notification): doi SDK sang Web + JwtBearer 10.0.0 (+ Mvc.Testing cho test)` — sau khi duyệt package
+3. `refactor(notification): chuyen host sang WebApplication, giu nguyen hanh vi (217 test xanh)`
+4. `feat(notification): kiem JWT (khoa rong tat API, khoa yeu tu choi khoi dong) + test`
+5. `feat(notification): IInboxStore + bootstrapper index + test Postgres/EXPLAIN`
+6. `feat(notification): 4 endpoint doc thong bao + ProblemDetails + test IDOR`
+7. `test(integration): doi chieu JWT Notification <-> Identity, tach JwtKeyCorpus dung chung`
+8. `feat(gateway): 4 route notifications, notification-cluster, SelfAuthenticatingClusters + test`
+9. `chore(compose): bien moi truong + cong cho Notification API`
+10. `docs(notification-api): ket qua Buoc 2` → DỪNG → Bước 3a / 3b / 3c (mỗi giai đoạn DỪNG, ghi kết quả) → `docs: CLAUDE.md` (commit riêng).
+
+## 10. Câu hỏi mở (đánh số, mỗi câu có đề xuất mặc định)
+
+1. **Tiền tố công khai.** `/api/notifications/...` (mặc định) hay `/api/identity`-kiểu `/api/notification`? **Mặc định: `/api/notifications`** (danh từ số nhiều, khớp `/api/environmental` về tên dịch vụ ngắn gọn).
+2. **Phân trang.** Con trỏ keyset (mặc định) hay `page` + `pageSize`? **Mặc định: keyset**, `limit` mặc định 20 tối đa 50, ngoài khoảng → 400.
+3. **Bộ lọc.** Chỉ `unread`; không lọc vùng / mức; không `GET /{id}`? **Mặc định: chỉ `unread`.**
+4. **N4 `read-all`.** Bắt buộc `upTo` = id thông báo của người gọi (mặc định) hay mốc thời gian RFC 3339, hay cho gọi không giới hạn? **Mặc định: `upTo` = id, không có chế độ không giới hạn.**
+5. **Trả về của N3.** 200 + thông báo (mặc định) hay 204? **Mặc định: 200 + thông báo.**
+6. **Đếm chưa đọc.** Trần 1000 + cờ `capped` (mặc định) hay đếm chính xác không giới hạn? **Mặc định: trần 1000.**
+7. **Nội dung trả về.** Có trả cả `title` và `body` đã render lẫn các trường có cấu trúc (mặc định) hay chỉ cấu trúc? **Mặc định: trả cả hai** (client không cần Vue vẫn đọc được; ~400 B / dòng).
+8. **Danh tính vùng / luật trong phản hồi.** `region{slug,name,country}` không Guid, `rule{id,code,name}` (mặc định)? **Mặc định: như §2.**
+9. **Lịch sử vùng đã hủy đăng ký.** Người dùng hủy đăng ký một vùng vẫn thấy thông báo cũ của vùng đó (mặc định) hay ẩn? **Mặc định: vẫn thấy** (là lịch sử của chính họ; ẩn cần join `subscriptions` và đoán ý định).
+10. **Rate limit.** Dùng policy `account` chung (mặc định) hay thêm policy riêng cho thăm dò huy hiệu? **Mặc định: `account`; xem lại nếu đo thấy tab thăm dò ăn ngân sách.**
+11. **Cổng host.** Publish `5003` qua `NOTIFICATION_API_PORT` (mặc định) hay không publish? **Mặc định: publish 5003** (kiểm JWT riêng của Notification bằng curl thẳng; ghi thêm vào "đi vòng ở dev").
+12. **Package và SDK.** Duyệt `Microsoft.AspNetCore.Authentication.JwtBearer` 10.0.0 (Notification) và `Microsoft.AspNetCore.Mvc.Testing` 10.0.0 (test), đổi SDK sang `Microsoft.NET.Sdk.Web`? **Mặc định: duyệt** (cả hai đã có trong cache NuGet, cùng version các project khác). *Chờ đồng ý trước khi thêm (quy tắc 2).*
+13. **Tên project.** Giữ `EnviroWatch.Notification.Worker` (mặc định) hay đổi thành `...Notification.Api` / `Service`? **Mặc định: giữ** (đổi tên = diff lớn, rủi ro, không đổi hành vi).
+14. **Đồng bộ ba bản JWT.** Sao chép + test đối chiếu chung (mặc định) hay chuyển lên Common (bị chặn bởi ràng buộc không sửa Identity)? **Mặc định: sao chép + `JwtKeyCorpus` dùng chung.**
+15. **Khóa JWT rỗng / yếu.** Rỗng → API tắt, email vẫn chạy; yếu / placeholder → từ chối khởi động (mặc định) hay yếu cũng chỉ tắt API? **Mặc định: như yêu cầu của anh/chị (rỗng tắt API, yếu từ chối).**
+16. **Mức chấp nhận `token_version`.** Chấp nhận cửa sổ ≤ 15′30″ cho thông báo của chính chủ token (mặc định) hay làm phương án D (cờ `Active` từ snapshot) ngay? **Mặc định: chấp nhận, ghi tài liệu + test; D để Phase sau.**
+17. **Bất biến Gateway.** `SelfAuthenticatingClusters` là hằng trong mã {identity, notification} (mặc định) hay metadata cấu hình? **Mặc định: hằng trong mã.**
+18. **Index.** Thêm 2 index keyset và `DROP INDEX IF EXISTS ix_notifications_user_unread` (mặc định) hay giữ index cũ? **Mặc định: thêm 2, bỏ cũ.** Và `ADD COLUMN IF NOT EXISTS read_at` làm đai an toàn? **Mặc định: không** (cột đã có; có test thay thế).
+19. **Retention.** Chỉ thiết kế (mặc định: đã đọc > 90 ngày, tất cả > 180 ngày, xóa theo lô, `notification_deliveries` xóa theo qua cascade), code ở Phase sau? **Mặc định: chỉ thiết kế, không code ở bước này.**
+20. **Thứ tự `created_at`.** Sắp theo thời điểm ĐẾN (`created_at`, mặc định) hay theo `alert_since`? **Mặc định: `created_at`** (huy hiệu / "mới nhất" theo lúc nhận; `since` vẫn trả để hiển thị).
+
+## 11. Giới hạn đã biết và điều chưa kiểm chứng
+
+**Giới hạn (sẽ còn sau khi làm xong):**
+- **`token_version`:** token đã thu hồi đọc / đánh dấu đã đọc thông báo của chính chủ ≤ 15′30″ (§4.5). Bất biến Gateway "route đăng nhập ⇒ Identity" nay chỉ còn "route đăng nhập ⇒ service tự kiểm JWT" (§6.3).
+- **Khóa JWT yếu làm chết cả đường email** (§4.2): hệ quả của lựa chọn "từ chối khởi động"; nhẹ hơn vì Identity / Gateway cũng sẽ không chạy.
+- **Đi vòng Gateway ở dev:** cổng 5003 (nếu publish) bỏ qua rate limit / CORS / allowlist; JWT vẫn bị kiểm. Production: chỉ publish Gateway.
+- **HS256 khóa chung:** Notification giữ khóa có thể **phát hành** token (thêm một nơi lộ khóa ký, cùng giới hạn Gateway / Identity). Hướng nâng cấp RS256.
+- **Nhất quán sau:** thông báo chỉ xuất hiện sau khi consumer xử lý (có thể trễ khi backlog); chỉ cho người đang đăng ký tại lúc xử lý, không bù lịch sử; đổi subscription có hiệu lực sau ~5 s (subscription-sync).
+- **`created_at` là thời điểm đến**, không phải thời điểm cảnh báo; đồng hồ nhảy lùi có thể làm một dòng mới xếp dưới con trỏ hiện tại (không hiện ở trang đã tải). Rất hiếm; chấp nhận.
+- **Không retention ở bước này:** bảng tăng ~13–16 MB / ngày ở quy mô giả định (§3.3, chưa đo); `notification_deliveries.recipient` giữ email như cũ.
+- **Con trỏ không ký:** chỉ mang vị trí (an toàn nhờ `user_id` trong `WHERE`), nhưng client giả được vị trí tùy ý của chính mình.
+- **Không đẩy (push):** Vue phải thăm dò `unread-count`.
+- **Vue chưa tồn tại:** hình dạng phản hồi chưa được kiểm bằng client thật; có thể chỉnh trước khi Vue dùng.
+- **`/health` không phản ánh bus / DB** (như Identity).
+- Test log phải chạy collection không song song vì `Log.Logger` tĩnh (như Gateway).
+
+**Chưa kiểm chứng (sẽ kiểm ở Bước 2 / 3 và báo lại, kể cả khi kết quả trái dự đoán):**
+- Kế hoạch EXPLAIN (§3.2) trên dữ liệu thật: bảng đang 0 dòng nên **chưa có** số đo; kích thước dòng 1,3–1,8 KB và 13–16 MB / ngày là ước lượng thô.
+- `WebApplicationFactory` có chạy khối bootstrap sau `Build()` hay không (§5.1) — dự đoán: không.
+- Chuyển Generic Host → `WebApplication` không làm đổi thứ tự khởi động / tắt của MassTransit, sweeper, bootstrap (cần 217 test + kiểm container).
+- Thời gian 404 id lạ vs id người khác không phân biệt được ở mức đo cục bộ (§4.4).
+- Dung lượng ổ C: sau hai lần build image (notification-worker, gateway): còn 6,5 GB, ngưỡng dừng 5 GB; chưa biết mức tiêu thụ.
+- `ForwarderRequestConfig` / YARP: `POST` có thân JSON nhỏ qua cluster mới đi đúng (đã đúng với Identity, nhưng chưa thử với cluster này).
+- Hành vi trình duyệt (CORS cho `POST` + `Authorization` tới `/api/notifications/*`) — config không đổi nên kỳ vọng như Identity, chưa thử với Vue.
