@@ -352,7 +352,11 @@ Identity nên chỉ tin token: cửa sổ tối đa 15 phút (giới hạn đã 
   đời (15 phút). Lý do: logout trên một thiết bị không được đăng xuất các thiết bị khác.
   Hệ quả: hai tab Vue cùng refresh một lúc sẽ làm người dùng bị đăng xuất. Vue phải gộp refresh thành một yêu cầu (single-flight).
   Thay thế: cửa sổ ân hạn 10 giây cho token vừa xoay. Không đề xuất vì làm yếu phát hiện đánh cắp.
-- User bị vô hiệu hóa / đổi mật khẩu / đổi vai trò → thu hồi mọi họ của người đó. Refresh còn kiểm `status` và trả 401.
+- User bị **vô hiệu hóa** hoặc **đổi mật khẩu** → thu hồi mọi họ refresh token của người đó. Refresh còn kiểm `status` và trả 401.
+- **Đổi vai trò** (API `PUT /admin/users/{id}/role` hoặc CLI `--grant-admin` / `--revoke-admin`) **chỉ tăng `token_version`**: access token đang giữ chết
+  ngay ở Identity, nhưng refresh token **vẫn hợp lệ** — `POST /auth/refresh` cấp access token mới mang vai trò mới đọc từ DB (`tv` mới). Người dùng
+  không phải đăng nhập lại sau khi được cấp / hạ vai trò. (Sửa tài liệu 2026-11-08: bản trước ghi nhầm "đổi vai trò → thu hồi mọi họ"; code chưa bao
+  giờ làm vậy — phát hiện ở Bước 3b của Gateway, `docs/gateway-design.md` §19 (a).)
 - Phase 1 trả refresh token trong **thân JSON** (dễ test bằng curl; Vue tự chọn nơi giữ). Thay thế (câu hỏi 4): cookie `HttpOnly;
   Secure; SameSite=Strict; Path=/api/identity/auth`. Chống XSS đọc token, nhưng phải xử lý CSRF và Vite phải proxy cùng origin.
 
