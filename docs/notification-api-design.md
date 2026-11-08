@@ -1,6 +1,6 @@
 # Notification API (thông báo in-app, chỉ-đọc) — Thiết kế
 
-> **Trạng thái: thiết kế ĐÃ DUYỆT (§12); Bước 2 đã duyệt (§13); Bước 3a xong (§14), chờ duyệt trước Bước 3b.** Chỗ nào §12–§14 khác thân tài liệu thì §12–§14 thắng.
+> **Trạng thái: thiết kế ĐÃ DUYỆT (§12); Bước 2 đã duyệt (§13); Bước 3a đã duyệt (§14); Bước 3b xong (§15), chờ duyệt trước Bước 3c.** Chỗ nào §12–§15 khác thân tài liệu thì §12–§15 thắng.
 > Khuôn mẫu: `docs/gateway-design.md` (§1 bảng route, §2 JWT, §3 `token_version`, §4 rate limit, §6 header), `docs/identity-api-design.md` (§6 JWT),
 > `docs/environmental-api-design.md` (khuôn 4 tầng, ProblemDetails), `docs/notification-service-design.md` (§4.1 bảng `notifications`).
 > Quy tắc làm việc: `docs/prompts/identity-api-phase1.md` (13 quy tắc) + an toàn Docker (không `down -v`, không prune, không recreate `postgres`, không
@@ -631,3 +631,83 @@ DB test đã `DROP ... WITH (FORCE)`, vhost test đã xóa (còn lại đúng vh
 **Trạng thái để lại cho Bước 3b:** `postgres`, `rabbitmq`, `notification-worker`, `gateway` đang chạy; các container khác dừng như baseline.
 
 Chưa kiểm ở bước này (thuộc 3b / 3c): token hợp lệ trên khóa thật, luồng đầy đủ qua Gateway tới service, `POST` qua cluster thật, IDOR, thời gian 404, độ trễ, tab thăm dò.
+
+## 15. Kết quả Bước 3b (API thật, khóa JWT thật, 2026-11-08)
+
+Chạy với: `postgres`, `rabbitmq`, `notification-worker`, `gateway`, thêm `identity-api` và `mailhog` (bằng `docker start`, không recreate). `environmental-api`, `alert-worker`, `ingestion-worker` vẫn dừng; không dùng `measurement` nên không có event nào ứ. Không build image. Khóa JWT lấy từ `.env` qua compose, chỉ kiểm set / not-set. Dữ liệu thử: 3 tài khoản `@test.invalid`, vùng Hà Nội.
+
+### 15.1 Baseline
+
+17 bảng (số dòng + md5 từng bảng) như §14.1; `identity_db` 0 dòng mọi bảng; `notifications`, `notification_deliveries`, `subscription_sync_state` 0, `subscriptions` 3 (seed đã tắt). Queue: tất cả 0, `notification-alerts_error` 1. MailHog 0 mail (lưu trong bộ nhớ, vừa `start`). Ổ C: 6,43 GB. Container trước bước: `postgres`, `rabbitmq`, `notification-worker`, `gateway` chạy.
+
+### 15.2 Kết quả theo bước
+
+| # | Kiểm | Kết quả |
+|---|---|---|
+| 1 | Đăng ký A, B, C; đăng nhập; PUT subscription Hà Nội cho A, B | Đạt. Vào `notification_db` sau **2,1 s** từ PUT đầu; 2 dòng `enabled`, `origin='identity'` |
+| 2 | Liệt kê qua Gateway | 2 thông báo, mới nhất trước; 5003 trả **cùng nội dung** |
+| 2 | Đếm chưa đọc | 2, rồi 1 sau N3 |
+| 2 | N3 gọi 2 lần cách 1,2 s | Cả hai 200, `readAt` giữ lần đầu |
+| 2 | N4 với `upTo` | `{"marked":2}` (mốc + dòng cũ hơn); dòng mới hơn vẫn chưa đọc; `read_at` đã có không đổi; B không ảnh hưởng |
+| 2 | Đối chiếu DB | `readAt` của API = `read_at` của DB đến micro giây, mọi dòng |
+| 3 | IDOR A→B, B→A, qua Gateway và 5003 | Id của người khác, id ngẫu nhiên, `upTo` của người khác, `upTo` ngẫu nhiên, id sai định dạng: đều 404, **thân giống từng byte** (trừ `traceId`); hai danh sách không giao nhau; md5 cả bảng không đổi |
+| 4 | Phân trang `limit=2` qua Gateway | 9/9 dòng trên 5 trang, không trùng, không sót, đúng thứ tự; 4 thông báo đến xen giữa không làm lệch trang |
+| 5 | `limit` 0 / 51 / chữ; cursor rác | 400 đúng mã, Gateway và 5003 |
+| 5 | Thiếu / rác / giả token | 401, `WWW-Authenticate` đúng `Bearer`, không `error_description` |
+| 5 | Thân quá lớn | 5 KB → 413 (do service, cả hai đường); 40 KB → 413 (do Gateway) |
+| 5 | Route lạ | Gateway 404 allowlist; 5003 404 rỗng của framework |
+| 5 | `X-Api-Key` thay token | Gateway 401 `credential-not-accepted`; 5003 401 |
+| 5 | Lộ nội bộ | Không stack trace, tên exception, `Npgsql`, đường dẫn trong mọi thân lỗi |
+| 6 | Header, thân | 14 phản hồi (200 / 400 / 401 / 404, cả hai đường): đều `no-store` + `nosniff`; không có user id, `subscription`, email, `source_message` |
+| 7 | Gọi thẳng 5003 | Token hợp lệ 200; token giả 401 |
+| 8 | Token hết hạn | Token 60 s: **401 lần đầu lúc +90,1 s ở cả Gateway và 5003** (60 s + skew 30 s) |
+| 9 | Token đã thu hồi | Xem §15.3 |
+| 10 | Rate limit mặc định | Xem §15.4 |
+
+### 15.3 Token đã thu hồi (đo trên token 15 phút thật)
+
+Đăng nhập A, đổi mật khẩu lúc `iat` + 1,4 s (204). Ngay sau đó, token cũ: `GET /api/identity/me` qua Gateway **401**, `5001 /api/v1/me` **401**. Cùng token đọc được 13 thông báo CỦA A qua Gateway và 5003 (200); id ngẫu nhiên vẫn 404.
+
+Đo 2 giây một lần: **200 cuối lúc +929,5 s, 401 đầu lúc +931,6 s, cả hai đường**, tức token thu hồi đọc được khoảng **15 phút 30 giây** (900 s + 30 s skew). Trùng giới hạn đã chấp nhận ở §4.5, độ phân giải đo khoảng 2 s.
+
+### 15.4 Rate limit (Gateway trả về giá trị mặc định: `Account=120`, `Flood=1500`, `AuthStrict=20`)
+
+135 request `unread-count` trong 1,4 s: **đúng 120 lần 200, rồi 15 lần 429**. 429 có `Retry-After: 60`, ProblemDetails `too-many-requests`, `no-store`. `/api/identity/me` của cùng người dùng cũng 429 ngay sau đó: chung ngân sách `account`, như câu 10. +30 s vẫn 429; **+61 s trở lại 200**. Gọi thẳng 5003 130 lần đều 200, không có limiter (giới hạn đi vòng ở dev, §11).
+
+### 15.5 Rò rỉ log (đếm BÊN TRONG container, chỉ in số)
+
+Bộ đếm gồm khóa JWT, `INTERNAL_API_KEY`, toàn bộ access token / refresh token / mật khẩu / cursor đã dùng (41 chuỗi), email đầy đủ, regex email.
+
+| Container | Lúc đếm | Dòng log | Khóa JWT | Khóa nội bộ | Token / mật khẩu / cursor | Email |
+|---|---|---|---|---|---|---|
+| `gateway` (từ 3a) | Trước khi tạo lại để nới hạn mức | 20 | 0 | 0 | 0 | 0 |
+| `gateway` (nới hạn mức) | Trước khi tạo lại về mặc định | 262 | 0 | 0 | 0 | 0 |
+| `gateway` (mặc định) | Cuối bước, sau 429 | 608 | 0 | 0 | 0 | 0 |
+| `notification-worker` | Cuối bước | 66 | 0 | 0 (grep trong Gateway) | 0 | 0 |
+| `identity-api` | Trước khi dừng, và cuối bước | 536 / 551 | 0 | 0 | 0 | 0 |
+| `identity` tạm (token 1 phút) | Trước khi xóa | 12 | 0 | 0 | 0 | 0 |
+
+**Đối chứng dương trên mọi container (đều như mong đợi):** chuỗi chứa đúng giá trị biến khóa đếm ra 1; chuỗi chứa một token đếm ra 1; regex email 1 với `alice@test.invalid`, 0 với `a***@test.invalid`. Trên log thật: `aqi-unhealthy` 10 dòng ở worker, `user:<sub của A>` 458 dòng ở Gateway, `Now listening` 5 dòng ở Identity. Lỗi: `ERR` + `FTL` ở `notification-worker` = 0.
+
+### 15.6 Dọn và baseline
+
+In số dòng trước khi xóa, không `TRUNCATE`:
+
+| Database | Sẽ xóa (đã xóa đúng) |
+|---|---|
+| `identity_db` | `users` 3, `subscriptions` 2, `refresh_tokens` 16, `api_keys` 0, `login_throttle` 0 (qua `ON DELETE CASCADE`, điều kiện `email LIKE '%@test.invalid'`) |
+| `notification_db` | `notifications` 26, `notification_deliveries` 26 (cascade), `subscriptions` 2, `subscription_sync_state` 3 (theo `user_id` của 3 tài khoản) |
+| MailHog | 8 mail, xóa **theo ID**, còn 0 |
+
+**Bốn database giống baseline:** 17 bảng, số dòng + md5 khớp hoàn toàn. Queue giống baseline, `notification-alerts_error` vẫn **1**. Không còn database `%_test_%`, vhost chỉ có `/`, container tạm đã xóa. Ổ C: 6,43 GB trước và sau, không prune.
+
+Cấu hình tạm đã về mặc định: Gateway `Account=120`, `Flood=1500`; Identity không có `Jwt__AccessTokenLifetime`. **Để lại cho 3c:** `postgres`, `rabbitmq`, `notification-worker`, `gateway`, `identity-api`, `mailhog` đang chạy.
+
+### 15.7 Trái dự đoán, và chỗ làm khác yêu cầu
+
+1. `PUT /me/subscriptions/{region}` trả **201** khi tạo mới. Script Bước 3b kiểm 200 nên in FAIL; hành vi service đúng, không phải lỗi.
+2. **Mail:** với A, 4 mail `sent` (4 luật khác nhau) và 9 `suppressed` (cooldown 60 phút cùng luật, cùng vùng) ở bước 4; thông báo in-app vẫn tạo đủ, đúng ràng buộc §1.
+3. **Token 1 phút không đổi được bằng biến shell thuần:** `docker-compose.yml` không ánh xạ biến này cho `identity-api`. Đã dùng `docker compose run -d --no-deps --use-aliases -e Jwt__AccessTokenLifetime=00:01:00`, cùng cách đã làm ở Gateway 3b; không sửa `.env` hay compose.
+4. **`NOTIFICATION_ALLOWED_EMAIL_DOMAINS` không cần đổi:** container đang có `*`, nên `notification-worker` không phải tạo lại.
+5. **Bước 9 và 10 chạy chồng lên nhau** để không chờ thêm 15 phút; khác `sub` (A / C) nên không ảnh hưởng phân vùng, và không request nào lỗi do việc này.
+6. Luồng token thật qua Gateway có độ phân giải đo khoảng 2 s; **thời gian 404 (id lạ vs id người khác) chưa đo**, để 3c cùng phép đo độ trễ.
