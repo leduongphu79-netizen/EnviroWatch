@@ -99,6 +99,33 @@ public class LeakTests
         Assert.True(sink.Count(QueryMarker) > 0, "control failed: the capture did not see the query string even with library logs enabled");
     }
 
+    /// <summary>Tầng 2: khóa nội bộ, API key, secret không bao giờ vào log; chỉ phần công khai ewk_&lt;keyId&gt; và trạng thái "configured".</summary>
+    [Fact]
+    public async Task Tier_2_logs_contain_neither_the_internal_key_nor_any_api_key_secret()
+    {
+        var sink = new CapturingSink();
+        var identity = new IntrospectionStub();
+        var internalKey = TestData.NewSigningKey();
+        using var f = new GatewayFactory(new Dictionary<string, string?> { ["Gateway:Introspection:InternalKey"] = internalKey }, sink, introspection: identity);
+        var good = identity.Activate();
+        var unknown = IntrospectionStub.NewKey();
+        var client = f.Client();
+        await client.Send(HttpMethod.Get, "/api/environmental/map", ip: ClientIp, apiKey: good);
+        await client.Send(HttpMethod.Get, "/api/environmental/map", ip: ClientIp, apiKey: unknown);
+        await client.Send(HttpMethod.Get, "/api/environmental/map", ip: ClientIp, apiKey: ApiKeyMarker);
+        identity.Mode = IntrospectionStub.Failure.Throw;
+        await client.Send(HttpMethod.Get, "/api/environmental/map", ip: ClientIp, apiKey: IntrospectionStub.NewKey());
+
+        Assert.True(sink.Count("apikey:ewk_" + IntrospectionStub.KeyIdOf(good)) > 0);
+        Assert.True(sink.Count("internal key configured") > 0);
+        Assert.True(sink.Count("fail closed") > 0);
+        Assert.Equal(0, sink.Count(internalKey));
+        Assert.Equal(0, sink.Count(good[17..]));
+        Assert.Equal(0, sink.Count(unknown[17..]));
+        Assert.Equal(0, sink.Count("LEAKSECRET"));
+        Assert.Equal(0, sink.Count("identity-api:8080"));
+    }
+
     [Fact]
     public async Task Upstream_failure_is_logged_for_operators_but_not_returned()
     {

@@ -62,6 +62,47 @@ public class GatewayIdentityCrossCheckTests
         Assert.Equal(IdentityKeyRules.MinBytes, GatewayKeyRules.MinBytes);
     }
 
+    public static TheoryData<string> ApiKeyCorpus()
+    {
+        var data = new TheoryData<string>
+        {
+            "", " ", "ewk_", "ewk_abcdefghijkl_" + new string('a', 43), "ewk_ABCDEFGHIJKL_" + new string('a', 43),
+            "ewk_abcdefghijk1_" + new string('a', 43), "ewk_abcdefghijk8_" + new string('a', 43), "ewk_abcdefghijkl-" + new string('a', 43),
+            "ewk_abcdefghijkl_" + new string('a', 42), "ewk_abcdefghijkl_" + new string('a', 44), "ewk_abcdefghijkl_" + new string('a', 42) + "=",
+            "ewk_abcdefghijkl_" + new string('a', 42) + "+", "ewk_abcdefghijkl_" + new string('-', 43), "ewk_abcdefghijkl_" + new string('_', 43),
+            "EWK_abcdefghijkl_" + new string('a', 43), "xewk_abcdefghijk_" + new string('a', 43), "ewk_abcdefghijkl_" + new string((char)0xE9, 43),
+        };
+
+        // Key do CHÍNH Identity sinh (ApiKeyFormat.Create) — định dạng thật.
+        var secrets = new EnviroWatch.Identity.Api.Domain.Security.RandomSecretGenerator();
+        for (var i = 0; i < 20; i++)
+        {
+            data.Add(EnviroWatch.Identity.Api.Domain.ApiKeys.ApiKeyFormat.Create(secrets).FullKey);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(ApiKeyCorpus))]
+    public void Api_key_format_check_gives_the_same_verdict_and_key_id(string key)
+    {
+        var identity = EnviroWatch.Identity.Api.Domain.ApiKeys.ApiKeyFormat.TryParse(key, out var identityKeyId, out _);
+        var gateway = EnviroWatch.Gateway.ApiKeys.ApiKeyFormat.TryParse(key, out var gatewayKeyId);
+        Assert.Equal(identity, gateway);
+        Assert.Equal(identityKeyId, gatewayKeyId);
+        Assert.Equal(EnviroWatch.Identity.Api.Domain.ApiKeys.ApiKeyFormat.Length, EnviroWatch.Gateway.ApiKeys.ApiKeyFormat.Length);
+    }
+
+    /// <summary>Đường gọi và tên header của endpoint introspect: Gateway gọi đúng chỗ Identity map, và chỗ đó nằm ngoài /api/v1.</summary>
+    [Fact]
+    public void Introspection_path_and_header_match_the_identity_endpoint()
+    {
+        Assert.Equal(EnviroWatch.Identity.Api.Hosting.InternalEndpoints.IntrospectPath, "/" + EnviroWatch.Gateway.ApiKeys.IntrospectionClient.Path);
+        Assert.Equal(EnviroWatch.Identity.Api.Hosting.InternalEndpoints.KeyHeader, EnviroWatch.Gateway.ApiKeys.IntrospectionClient.KeyHeader);
+        Assert.DoesNotContain("/api/v1", EnviroWatch.Identity.Api.Hosting.InternalEndpoints.IntrospectPath);
+    }
+
     [Fact]
     public void Validation_parameters_are_the_same_except_the_database_step()
     {

@@ -43,6 +43,9 @@ builder.Services.AddOptions<IdentityServiceOptions>().Bind(builder.Configuration
 builder.Services.AddSingleton<IValidateOptions<IdentityServiceOptions>, IdentityServiceOptionsValidator>();
 builder.Services.AddOptions<JwtOptions>().Bind(builder.Configuration.GetSection(JwtOptions.SectionName)).ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<JwtOptions>, JwtOptionsValidator>();
+// Khóa nội bộ cho introspect API key của Gateway (docs/gateway-design.md §8.2). Rỗng = Tầng 2 tắt; đặt mà yếu / trùng khóa JWT = không khởi động.
+builder.Services.AddOptions<InternalApiOptions>().Bind(builder.Configuration.GetSection(InternalApiOptions.SectionName)).ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<InternalApiOptions>, InternalApiOptionsValidator>();
 
 // ---- lưu trữ ----
 builder.Services.AddSingleton<IUserStore, PostgresUserStore>();
@@ -142,6 +145,13 @@ me.MapMeEndpoints();
 // Tầng 2: policy developer CỘNG THÊM vào policy user của group /me.
 me.MapGroup("/api-keys").RequireAuthorization(IdentityPolicies.Developer).MapApiKeyEndpoints();
 v1.MapGroup("/admin").RequireAuthorization(IdentityPolicies.Admin).MapAdminEndpoints();
+
+// Endpoint NỘI BỘ ở GỐC (ngoài /api/v1, không route qua Gateway). Chỉ map khi INTERNAL_API_KEY được đặt.
+var internalApi = app.Services.GetRequiredService<IOptions<InternalApiOptions>>().Value;
+if (internalApi.Enabled)
+{
+    app.MapInternalEndpoints(internalApi);
+}
 
 app.Run();
 

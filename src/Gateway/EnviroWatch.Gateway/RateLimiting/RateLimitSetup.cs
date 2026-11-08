@@ -62,7 +62,9 @@ public static class RateLimitSetup
 
     /// <summary>Lease không mang <c>RetryAfter</c> thì đợi một đoạn của cửa sổ trượt (lúc sớm nhất có permit được trả lại).</summary>
     public static TimeSpan RetryAfter(RateLimitLease lease, RateLimitSettings s) =>
-        lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) && wait > TimeSpan.Zero ? wait : s.Window / s.SegmentsPerWindow;
+        lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) && wait > TimeSpan.Zero ? wait : RetryAfter(s);
+
+    public static TimeSpan RetryAfter(RateLimitSettings s) => s.Window / s.SegmentsPerWindow;
 
     /// <summary>Khóa IP đã qua trần do L1 tính. Không có (không thể xảy ra vì L1 chạy cho mọi request) thì dùng phân vùng tràn, không tạo mới.</summary>
     public static string ClientKey(HttpContext ctx) => GatewayItems.Client(ctx) ?? ClientPartitionRegistry.Overflow;

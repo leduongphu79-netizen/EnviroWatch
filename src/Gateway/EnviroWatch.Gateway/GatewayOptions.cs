@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 
 namespace EnviroWatch.Gateway;
@@ -77,16 +78,42 @@ public sealed class IntrospectionSettings
     public string InternalKey { get; set; } = string.Empty;
 
     public bool Enabled => !string.IsNullOrWhiteSpace(InternalKey);
+
+    /// <summary>Địa chỉ NỘI BỘ của Identity (mạng compose), kết thúc bằng <c>/</c>.</summary>
+    public string IdentityAddress { get; set; } = "http://identity-api:8080/";
+
+    /// <summary>Quá hạn → 503 fail-closed (design §9).</summary>
+    public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>= độ trễ thu hồi tối đa của API key ở Gateway.</summary>
+    public TimeSpan PositiveTtl { get; set; } = TimeSpan.FromSeconds(60);
+
+    public TimeSpan NegativeTtl { get; set; } = TimeSpan.FromSeconds(10);
+
+    public int CacheMaxEntries { get; set; } = 10_000;
+
+    /// <summary>Số lời gọi Identity cùng lúc (toàn Gateway) và số chờ; quá → 503 (bảo vệ Identity khi nhiều IP cùng lúc, §8.5).</summary>
+    public int MaxConcurrent { get; set; } = 8;
+
+    public int QueueLimit { get; set; } = 32;
 }
 
 public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
 {
+    private readonly IConfiguration? _configuration;
+
+    public GatewayOptionsValidator(IConfiguration? configuration = null)
+    {
+        _configuration = configuration;
+    }
+
     public ValidateOptionsResult Validate(string? name, GatewayOptions o)
     {
         var errors = new List<string>();
         ValidateCors(o.Cors, errors);
         ValidateRateLimits(o.RateLimiting, errors);
         ValidateForwardedHeaders(o.ForwardedHeaders, errors);
+        ValidateIntrospection(o.Introspection, _configuration?["Jwt:SigningKey"], errors);
 
         if (o.MaxRequestBodyBytes is < 1024 or > 1024 * 1024)
         {
@@ -167,6 +194,58 @@ public sealed class GatewayOptionsValidator : IValidateOptions<GatewayOptions>
         if (r.MaxPartitions is < 1 or > 10_000_000)
         {
             errors.Add("Gateway:RateLimiting:MaxPartitions phải trong khoảng 1..10000000.");
+        }
+    }
+
+    /// <summary>
+    /// Khóa nội bộ: rỗng = Tầng 2 tắt (hợp lệ). Đặt thì cùng quy tắc với khóa JWT, và KHÔNG được trùng khóa JWT (quyết định câu 19): một bí mật
+    /// không dùng cho hai việc. Message chỉ nêu tên + lý do.
+    /// </summary>
+    private static void ValidateIntrospection(IntrospectionSettings i, string? jwtKey, List<string> errors)
+    {
+        const string Name = "Gateway:Introspection:InternalKey (biến môi trường INTERNAL_API_KEY → Gateway__Introspection__InternalKey)";
+        if (i.Enabled)
+        {
+            if (Security.JwtSigningKeyRules.Check(i.InternalKey) is { } reason)
+            {
+                errors.Add($"{Name} không dùng được: {reason}. Sinh khóa: openssl rand -base64 32");
+            }
+            else if (Security.JwtSigningKeyRules.Check(jwtKey) is null
+                     && Security.JwtSigningKeyRules.Decode(jwtKey!).AsSpan().SequenceEqual(Security.JwtSigningKeyRules.Decode(i.InternalKey)))
+            {
+                errors.Add($"{Name} không được trùng khóa ký JWT (JWT_SIGNING_KEY).");
+            }
+        }
+
+        if (!Uri.TryCreate(i.IdentityAddress, UriKind.Absolute, out var address)
+            || (address.Scheme != Uri.UriSchemeHttp && address.Scheme != Uri.UriSchemeHttps) || !i.IdentityAddress.EndsWith('/'))
+        {
+            errors.Add("Gateway:Introspection:IdentityAddress phải là URL http(s) tuyệt đối kết thúc bằng '/'.");
+        }
+
+        if (i.Timeout < TimeSpan.FromMilliseconds(100) || i.Timeout > TimeSpan.FromSeconds(30))
+        {
+            errors.Add("Gateway:Introspection:Timeout phải trong khoảng 00:00:00.1..00:00:30.");
+        }
+
+        if (i.PositiveTtl < TimeSpan.FromSeconds(1) || i.PositiveTtl > TimeSpan.FromMinutes(10))
+        {
+            errors.Add("Gateway:Introspection:PositiveTtl phải trong khoảng 00:00:01..00:10:00 (đó là độ trễ thu hồi API key).");
+        }
+
+        if (i.NegativeTtl < TimeSpan.FromSeconds(1) || i.NegativeTtl > i.PositiveTtl)
+        {
+            errors.Add("Gateway:Introspection:NegativeTtl phải trong khoảng 00:00:01..PositiveTtl.");
+        }
+
+        if (i.CacheMaxEntries is < 100 or > 1_000_000)
+        {
+            errors.Add("Gateway:Introspection:CacheMaxEntries phải trong khoảng 100..1000000.");
+        }
+
+        if (i.MaxConcurrent is < 1 or > 256 || i.QueueLimit is < 0 or > 10_000)
+        {
+            errors.Add("Gateway:Introspection:MaxConcurrent phải trong khoảng 1..256 và QueueLimit 0..10000.");
         }
     }
 

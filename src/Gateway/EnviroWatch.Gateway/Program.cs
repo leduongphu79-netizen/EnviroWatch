@@ -2,9 +2,11 @@ using EnviroWatch.Common.Health;
 using EnviroWatch.Common.Logging;
 using EnviroWatch.Common.Middleware;
 using EnviroWatch.Gateway;
+using EnviroWatch.Gateway.ApiKeys;
 using EnviroWatch.Gateway.Hosting;
 using EnviroWatch.Gateway.RateLimiting;
 using EnviroWatch.Gateway.Security;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -28,7 +30,23 @@ builder.Services.AddGatewayOptions(builder.Configuration);
 
 // ---- JWT (chỉ kiểm, không phát hành) ----
 builder.Services.AddSingleton<SymmetricSecurityKey>(sp => JwtSigningKeyRules.ToSecurityKey(sp.GetRequiredService<IOptions<JwtOptions>>().Value.SigningKey));
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
+// Scheme mặc định chọn theo header: có X-Api-Key → ApiKey (Tầng 2), ngược lại → Bearer. Hai loại cùng lúc đã bị CredentialGuard trả 400.
+const string SelectorScheme = "gateway";
+builder.Services.AddAuthentication(SelectorScheme)
+    .AddPolicyScheme(SelectorScheme, SelectorScheme, o => o.ForwardDefaultSelector = ctx =>
+        ctx.Request.Headers.ContainsKey(CredentialGuardMiddleware.ApiKeyHeader) ? ApiKeyAuthenticationHandler.SchemeName : JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer()
+    .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(ApiKeyAuthenticationHandler.SchemeName, _ => { });
+
+// ---- Tầng 2: introspect API key ở Identity (design §8–§9) ----
+builder.Services.AddSingleton<IntrospectionCache>();
+builder.Services.AddSingleton<IntrospectionClient>();
+builder.Services.AddSingleton<ApiKeyAuthenticator>();
+builder.Services.AddHttpClient(IntrospectionClient.HttpClientName, (sp, client) =>
+{
+    client.BaseAddress = new Uri(sp.GetRequiredService<IOptions<GatewayOptions>>().Value.Introspection.IdentityAddress);
+    client.Timeout = Timeout.InfiniteTimeSpan; // timeout do IntrospectionClient đặt (Gateway:Introspection:Timeout)
+}).RemoveAllLoggers();
 builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
     .Configure<IOptions<JwtOptions>, SymmetricSecurityKey, TimeProvider>((o, jwt, key, time) => GatewayJwt.Configure(o, jwt.Value, key, time));
 
@@ -101,6 +119,12 @@ var gatewayOptions = app.Services.GetRequiredService<IOptions<GatewayOptions>>()
 if (!gatewayOptions.Introspection.Enabled)
 {
     app.Logger.LogWarning("API key authentication is disabled (INTERNAL_API_KEY not set): requests with X-Api-Key receive 503");
+}
+else
+{
+    // Chỉ "configured" — không bao giờ giá trị hay độ dài (như token WAQI của Ingestion).
+    app.Logger.LogInformation("API key authentication enabled: internal key configured, revocation delay up to {PositiveTtl}",
+        gatewayOptions.Introspection.PositiveTtl);
 }
 
 app.UseEnviroWatchExceptionHandler();

@@ -25,11 +25,12 @@ public sealed class GatewayFactory : WebApplicationFactory<Program>
     private readonly Dictionary<string, string?> _settings;
     private readonly CapturingSink? _logs;
 
-    public GatewayFactory(IDictionary<string, string?>? settings = null, CapturingSink? logs = null, ManualTimeProvider? time = null, int keyBytes = 48)
+    public GatewayFactory(IDictionary<string, string?>? settings = null, CapturingSink? logs = null, ManualTimeProvider? time = null, int keyBytes = 48, IntrospectionStub? introspection = null)
     {
         Time = time ?? new ManualTimeProvider(TestData.Now);
         SigningKey = TestData.NewSigningKey(keyBytes);
         _logs = logs;
+        Introspection = introspection;
         _settings = new Dictionary<string, string?>
         {
             ["Jwt:SigningKey"] = SigningKey,
@@ -61,6 +62,9 @@ public sealed class GatewayFactory : WebApplicationFactory<Program>
 
     public StubDestination Stub { get; } = new();
 
+    /// <summary>Identity giả cho introspect (Tầng 2). <c>null</c> = không thay HttpClient (Tầng 2 tắt nếu không đặt khóa nội bộ).</summary>
+    public IntrospectionStub? Introspection { get; }
+
     public ManualTimeProvider Time { get; }
 
     public string SigningKey { get; }
@@ -85,6 +89,11 @@ public sealed class GatewayFactory : WebApplicationFactory<Program>
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Time);
             services.AddSingleton<IStartupFilter>(new RemoteIpStartupFilter());
+            if (Introspection is not null)
+            {
+                services.AddHttpClient(EnviroWatch.Gateway.ApiKeys.IntrospectionClient.HttpClientName)
+                    .ConfigurePrimaryHttpMessageHandler(() => Introspection);
+            }
             if (_logs is not null)
             {
                 services.AddSingleton<ILogEventSink>(_logs);

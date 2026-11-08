@@ -97,13 +97,21 @@ public sealed class AuthenticationResultGuardMiddleware
                 || ctx.Request.Headers.ContainsKey(CredentialGuardMiddleware.ApiKeyHeader)))
         {
             GatewayItems.SetReason(ctx, GatewayItems.Reason(ctx) ?? "credential-rejected");
-            var isApiKey = ctx.Request.Headers.ContainsKey(CredentialGuardMiddleware.ApiKeyHeader);
-            if (!isApiKey)
+            if (!ctx.Request.Headers.ContainsKey(CredentialGuardMiddleware.ApiKeyHeader))
             {
                 ctx.Response.Headers.WWWAuthenticate = "Bearer";
+                return GatewayProblems.WriteAsync(ctx, GatewayProblem.Unauthorized);
             }
 
-            return GatewayProblems.WriteAsync(ctx, isApiKey ? GatewayProblem.InvalidApiKey : GatewayProblem.Unauthorized);
+            // Tầng 2: key hợp lệ hay không là việc của Identity; Identity không trả lời được thì 503 (fail-closed, KHÔNG phải 401: key có thể
+            // vẫn hợp lệ, client nên thử lại chứ đừng xóa key). L2 cạn → 429.
+            return GatewayItems.ApiKeyOutcome(ctx) switch
+            {
+                ApiKeys.IntrospectionOutcome.RateLimited => GatewayProblems.WriteAsync(ctx, GatewayProblem.TooManyRequests,
+                    RateLimiting.RateLimitSetup.RetryAfter(ctx.RequestServices.GetRequiredService<IOptions<GatewayOptions>>().Value.RateLimiting)),
+                ApiKeys.IntrospectionOutcome.Unavailable => GatewayProblems.WriteAsync(ctx, GatewayProblem.ServiceUnavailable, TimeSpan.FromSeconds(5)),
+                _ => GatewayProblems.WriteAsync(ctx, GatewayProblem.InvalidApiKey),
+            };
         }
 
         return _next(ctx);

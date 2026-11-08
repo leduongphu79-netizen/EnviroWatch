@@ -60,6 +60,8 @@ services:
       Jwt__SigningKey: ${JWT_SIGNING_KEY:-}
       Jwt__Issuer: ${JWT_ISSUER:-envirowatch}
       Jwt__Audience: ${JWT_AUDIENCE:-envirowatch-clients}
+      # Khoa noi bo cho endpoint introspect API key (chi Gateway goi). Rong -> endpoint khong ton tai (Tang 2 tat).
+      Identity__Internal__ApiKey: ${INTERNAL_API_KEY:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__Username: ${RABBITMQ_USER:-guest}
       RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
@@ -170,6 +172,8 @@ services:
       Gateway__RateLimiting__DataDeveloper: ${GATEWAY_RATE_DATA_DEVELOPER:-1200}
       Gateway__RateLimiting__Account: ${GATEWAY_RATE_ACCOUNT:-120}
       Gateway__RateLimiting__Introspect: ${GATEWAY_RATE_INTROSPECT:-20}
+      # Tang 2 (API key): cung khoa noi bo voi identity-api. Rong -> request co X-Api-Key nhan 503.
+      Gateway__Introspection__InternalKey: ${INTERNAL_API_KEY:-}
     ports:
       - "${GATEWAY_PORT:-5000}:8080"
     depends_on:

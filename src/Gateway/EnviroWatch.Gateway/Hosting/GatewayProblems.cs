@@ -90,6 +90,7 @@ public static class GatewayItems
     private const string ProblemKey = "gw.problem";
     private const string ClientKey = "gw.client";
     private const string PrincipalKey = "gw.principal";
+    private const string ApiKeyOutcomeKey = "gw.apikey";
 
     public static void SetReason(HttpContext ctx, string reason) => ctx.Items[ReasonKey] = reason;
 
@@ -108,4 +109,9 @@ public static class GatewayItems
     public static void SetPrincipal(HttpContext ctx, string principal) => ctx.Items[PrincipalKey] = principal;
 
     public static string? Principal(HttpContext ctx) => ctx.Items[PrincipalKey] as string;
+
+    /// <summary>Kết quả kiểm API key (Tầng 2) để chọn 401 / 429 / 503.</summary>
+    public static void SetApiKeyOutcome(HttpContext ctx, ApiKeys.IntrospectionOutcome outcome) => ctx.Items[ApiKeyOutcomeKey] = outcome;
+
+    public static ApiKeys.IntrospectionOutcome? ApiKeyOutcome(HttpContext ctx) => ctx.Items[ApiKeyOutcomeKey] as ApiKeys.IntrospectionOutcome?;
 }

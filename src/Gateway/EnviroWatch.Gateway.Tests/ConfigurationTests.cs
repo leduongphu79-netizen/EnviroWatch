@@ -163,6 +163,78 @@ public class ConfigurationTests
         Assert.Contains("Gateway:Cors:AllowedOrigins:0", output);
     }
 
+    // ---------- Tầng 2: khóa nội bộ (quyết định câu 14, 18, 19) ----------
+
+    [Theory]
+    [MemberData(nameof(BadKeys))]
+    public void Weak_internal_key_refuses_startup_but_an_empty_one_just_disables_tier_2(string key)
+    {
+        var settings = GoodSettings();
+        settings["Gateway:Introspection:InternalKey"] = key;
+        var error = Validate(settings);
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            Assert.Null(error);
+            return;
+        }
+
+        var message = Assert.IsAssignableFrom<OptionsValidationException>(error).ToString();
+        Assert.Contains("Gateway:Introspection:InternalKey", message);
+        Assert.Contains("INTERNAL_API_KEY", message);
+        Assert.DoesNotContain(key.Trim(), message);
+    }
+
+    [Fact]
+    public void Internal_key_equal_to_the_jwt_signing_key_refuses_startup()
+    {
+        var settings = GoodSettings();
+        settings["Gateway:Introspection:InternalKey"] = settings["Jwt:SigningKey"];
+        var message = Assert.IsAssignableFrom<OptionsValidationException>(Validate(settings)).Message;
+        Assert.Contains("JWT_SIGNING_KEY", message);
+        Assert.DoesNotContain(settings["Jwt:SigningKey"]!, message);
+
+        settings["Gateway:Introspection:InternalKey"] = TestData.NewSigningKey();
+        Assert.Null(Validate(settings));
+    }
+
+    [Theory]
+    [InlineData("Gateway:Introspection:IdentityAddress", "http://identity-api:8080")]
+    [InlineData("Gateway:Introspection:IdentityAddress", "identity-api:8080/")]
+    [InlineData("Gateway:Introspection:Timeout", "00:01:00")]
+    [InlineData("Gateway:Introspection:PositiveTtl", "01:00:00")]
+    [InlineData("Gateway:Introspection:NegativeTtl", "00:02:00")]
+    [InlineData("Gateway:Introspection:CacheMaxEntries", "10")]
+    [InlineData("Gateway:Introspection:MaxConcurrent", "0")]
+    public void Invalid_introspection_setting_refuses_startup(string key, string value)
+    {
+        var settings = GoodSettings();
+        settings[key] = value;
+        Assert.IsAssignableFrom<OptionsValidationException>(Validate(settings));
+    }
+
+    [Fact]
+    public void Default_introspection_settings_match_the_design()
+    {
+        var i = new GatewayOptions().Introspection;
+        Assert.Equal((TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(2), 10_000, 8, 32),
+            (i.PositiveTtl, i.NegativeTtl, i.Timeout, i.CacheMaxEntries, i.MaxConcurrent, i.QueueLimit));
+        Assert.False(i.Enabled);
+    }
+
+    [Fact]
+    public async Task Real_process_exits_with_code_1_on_a_weak_internal_key()
+    {
+        var (exitCode, output) = await GatewayProcess.RunAsync(new Dictionary<string, string?>
+        {
+            ["Jwt__SigningKey"] = TestData.NewSigningKey(),
+            ["Gateway__Introspection__InternalKey"] = "AAECAwQFBgcICQoLDA0ODw==",
+        });
+        Assert.Equal(1, exitCode);
+        Assert.Single(output.Split((char)10), line => line.Contains("Gateway:Introspection:InternalKey", StringComparison.Ordinal));
+        Assert.DoesNotContain("AAECAwQFBgcICQoLDA0ODw==", output);
+        Assert.DoesNotContain("   at ", output);
+    }
+
     /// <summary>IProxyConfigProvider đọc từ cấu hình, như YARP LoadFromConfig, để validator bảng route chạy trong DI thuần.</summary>
     private sealed class ConfigProxyProvider(IConfiguration config) : IProxyConfigProvider
     {
