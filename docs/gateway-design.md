@@ -567,3 +567,44 @@ nguồn Gateway / test / IntegrationTests sau MỖI đột biến): **46/48 đ�
 | **M45** | chỉ bỏ xóa `Server` ở `SecurityHeadersMiddleware` | **sống — lớp dư có chủ đích:** transform YARP vẫn xóa; M46 (bỏ cả hai lớp) đỏ |
 
 Ổ C: 7,4 GB trước khi thêm project test → 7,8 GB sau Tầng 1 (dao động do hệ thống; bin/obj của Gateway.Tests không đáng kể). Chưa build Docker.
+
+## 16. Kết quả Bước 2 — Tầng 2 (2026-11-08)
+
+Trước khi làm: `INTERNAL_API_KEY` trong `.env` là **set** (chỉ kiểm có / không, không đọc giá trị). Không test nào dùng giá trị đó: mọi khóa
+nội bộ trong test sinh ngẫu nhiên lúc chạy.
+
+**Identity (chỉ phần được phép):** `InternalApiOptions.cs` (options + validator), `Hosting/InternalEndpoints.cs` (endpoint), `Program.cs` (đăng ký
+options và map endpoint khi khóa được đặt), test `InternalIntrospectionTests.cs`. Không đổi gì khác.
+- `POST /internal/api-keys/introspect` ở **gốc** (ngoài `/api/v1`), header `X-Internal-Key` so bằng `FixedTimeEquals` trên SHA-256, thân `{key}` ≤ 1 KB,
+  trả `{active:true, apiKeyId, keyId, userId, scopes}` hoặc đúng `{"active":false}`; `Cache-Control: no-store`. Khóa sai → 401 và **không chạm store**.
+- `INTERNAL_API_KEY` rỗng → endpoint **không được map** (404), Identity chạy bình thường. Đặt mà yếu / trùng khóa JWT → không khởi động (mã 1, một dòng).
+
+**Gateway:** `ApiKeys/` (`ApiKeyFormat` bản sao, `IntrospectionCache`, `IntrospectionClient`, `ApiKeyAuthenticator` + `ApiKeyAuthenticationHandler`),
+scheme mặc định chọn theo header (`X-Api-Key` → ApiKey, ngược lại Bearer; policy cần đăng nhập ghi rõ Bearer), cấu hình
+`Gateway:Introspection:*` (khóa, địa chỉ, timeout 2 s, TTL 60 s / 10 s, trần 10 000, đồng thời 8 + chờ 32). Compose / `.env.example`:
+`INTERNAL_API_KEY=` **rỗng** + lệnh sinh khóa trong chú thích (quyết định câu 14/18), ánh xạ cho cả `gateway` và `identity-api`.
+
+**Test:** `EnviroWatch.Gateway.Tests` **262/262** (+52: `ApiKeyTests` 32, cấu hình Tầng 2 19, rò rỉ Tầng 2 1); `EnviroWatch.Identity.Api.Tests` **322/322**
+(294 cũ xanh + 28 mới, Postgres cô lập `identity_test_<guid>`, sau khi chạy còn 0 database test); `EnviroWatch.IntegrationTests` **133/133** (+38:
+`ApiKeyFormat` Gateway ↔ Identity trên 37 ca gồm 20 key do Identity sinh thật; đường + header introspect khớp).
+
+Ca chính đã có test: hợp lệ → qua, service không nhận `X-Api-Key` / `Authorization`; hạn mức developer theo `keyId` tách IP; thu hồi có hiệu lực đúng
+lúc TTL dương hết (giây 59 còn, giây 60 hỏi lại → 401); cache âm 10 s; 11 key sai định dạng (và header rỗng) → 401, **0** lời gọi; **1 000 key rác
+khác nhau từ một IP → Identity nhận đúng 20**, 980 × 429; 100 request song song cùng key mới → **1** lời gọi; Identity ném lỗi / chậm / 500 / 401 /
+thân rác / `keyId` lệch → 503 + `Retry-After: 5`, không cache lỗi; key đã cache sống qua sự cố chỉ tới hết TTL (không stale-if-error); JWT và ẩn danh
+không phụ thuộc Identity; giới hạn đồng thời → 503; key trên route Identity / đường lạ / health → 0 lời gọi; khóa cache là SHA-256 hex; cache không
+vượt trần; log không có khóa nội bộ, secret, địa chỉ nội bộ.
+
+**Thử đột biến Tầng 2** (`.tmp/mutate_tier2.py`, cùng cách làm Tầng 1; đột biến Identity chạy `InternalIntrospectionTests` +
+`GatewayIdentityCrossCheckTests`): **24/25 đỏ**.
+
+| # | Đột biến | Kết quả |
+|---|---|---|
+| G1, G12 | bỏ L2 trước introspect; L2 phân vùng theo key thay vì IP | đỏ (flood 1 000 key) |
+| G2, G13 | bỏ kiểm định dạng trước introspect; introspect cả route không nhận key | đỏ (0 lời gọi bị vi phạm) |
+| G3–G7, G9 | khóa cache = key thô; TTL âm = dương; không hết hạn; không trần; bỏ single-flight; cache cả lỗi | đỏ |
+| G8, G10, G11 | fail-open khi Identity lỗi; lỗi → 401 thay 503; không kiểm `keyId` khớp | đỏ |
+| G14 | chấp nhận thân khi mã ≠ 200 | ban đầu SỐNG (thân của 500/401 trong stub rỗng nên vẫn lỗi đọc JSON) → thêm ca `NonOkWithActiveBody` (503 kèm `active:true`) → đỏ |
+| G15–G17 | bỏ kiểm khóa nội bộ yếu / trùng JWT (Gateway); log khóa nội bộ | đỏ |
+| I1, I3–I8 | Identity bỏ kiểm khóa; map dưới `/api/v1`; map khi chưa cấu hình; cho trùng khóa JWT; bỏ kiểm khóa yếu; `inactive` kèm lý do; tra store trước khi kiểm khóa | đỏ |
+| **I2** | Identity so khóa nội bộ bằng `==` thay `FixedTimeEquals` | **sống — tương đương về chức năng:** chỉ khác rò rỉ thời gian, không đo được bằng test tất định. Giữ bằng review + chú thích trong code |
