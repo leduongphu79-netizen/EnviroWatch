@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using EnviroWatch.Notification.Worker.Tests.Infrastructure;
 
 namespace EnviroWatch.Notification.Worker.Tests;
@@ -50,6 +51,16 @@ public class RealProcessStartupTests
         Assert.Equal(1, exit);
         Assert.Single(lines, l => l.Contains(Fatal, StringComparison.Ordinal));
         Assert.Contains("Jwt:Issuer", output);
+    }
+
+    /// <summary>Không biết độ dài trước: HttpClient gửi Transfer-Encoding: chunked.</summary>
+    private sealed class NonSeekableStream(byte[] data) : MemoryStream(data)
+    {
+        public override bool CanSeek => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
     }
 
     private static async Task WaitForConsumersAsync(RabbitMqTestVirtualHost vhost, string queue, NotificationProcess process)
@@ -125,8 +136,32 @@ public class RealProcessStartupTests
                 ["RabbitMq__VirtualHost"] = vhost.Name,
             });
 
-            await process.WaitForListeningAddressAsync();
+            var address = await process.WaitForListeningAddressAsync();
             await WaitForConsumersAsync(vhost, "notification-alerts", process);
+
+            using var http = new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(10) };
+            Assert.Equal(HttpStatusCode.Unauthorized, (await http.GetAsync("/api/v1/notifications/unread-count")).StatusCode);
+
+            var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/notifications/unread-count");
+            request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + TokenForge.Sign(key, TokenForge.Claims(), DateTimeOffset.UtcNow));
+            var response = await http.SendAsync(request);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Contains("\"unread\":0", await response.Content.ReadAsStringAsync());
+
+            // Kestrel thật: giới hạn thân cho cả Content-Length lẫn chunked.
+            var bearer = new AuthenticationHeaderValue("Bearer", TokenForge.Sign(key, TokenForge.Claims(), DateTimeOffset.UtcNow));
+            var oversized = new byte[5000];
+            foreach (var content in new HttpContent[] { new ByteArrayContent(oversized), new StreamContent(new NonSeekableStream(oversized)) })
+            {
+                content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+                // Mỗi lần một kết nối mới: sau khi từ chối thân quá lớn Kestrel đóng kết nối.
+                using var fresh = new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(10) };
+                using var post = new HttpRequestMessage(HttpMethod.Post, "/api/v1/notifications/read-all") { Content = content };
+                post.Headers.Authorization = bearer;
+                var result = await fresh.SendAsync(post);
+                Assert.Equal(HttpStatusCode.RequestEntityTooLarge, result.StatusCode);
+                Assert.Contains("payload-too-large", await result.Content.ReadAsStringAsync());
+            }
 
             Assert.DoesNotContain(process.Lines, l => l.Contains("Notification API disabled", StringComparison.Ordinal));
             Assert.DoesNotContain(key, process.Output);

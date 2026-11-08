@@ -4,6 +4,7 @@ using EnviroWatch.Common.Middleware;
 using EnviroWatch.Notification.Worker;
 using EnviroWatch.Notification.Worker.Data;
 using EnviroWatch.Notification.Worker.Domain;
+using EnviroWatch.Notification.Worker.Domain.Inbox;
 using EnviroWatch.Notification.Worker.Domain.SubscriptionSync;
 using EnviroWatch.Notification.Worker.Email;
 using EnviroWatch.Notification.Worker.Hosting;
@@ -19,7 +20,11 @@ using Npgsql;
 // WebApplication thay Generic Host (docs/notification-api-design.md §5.1): hosted service của ứng dụng vẫn start theo thứ tự đăng ký, Kestrel start sau cùng.
 var builder = WebApplication.CreateBuilder(args);
 builder.UseEnviroWatchSerilog();
-builder.WebHost.ConfigureKestrel(kestrel => kestrel.AddServerHeader = false);
+builder.WebHost.ConfigureKestrel(kestrel =>
+{
+    kestrel.AddServerHeader = false;
+    kestrel.Limits.MaxRequestBodySize = InboxEndpoints.MaxBodyBytes;
+});
 
 var connectionString = builder.Configuration.GetConnectionString("Default")
     ?? "Host=localhost;Port=5432;Database=notification_db;Username=postgres;Password=postgres";
@@ -67,6 +72,8 @@ builder.Services.AddScoped<DeliveryDispatcher>();
 builder.Services.AddScoped<AlertNotificationService>();
 builder.Services.AddScoped<RetrySweepRunner>();
 builder.Services.AddSingleton<SubscriptionSeeder>();
+builder.Services.AddSingleton<IInboxStore, PostgresInboxStore>();
+builder.Services.AddScoped<InboxService>();
 builder.Services.AddHostedService<RetrySweeperService>();
 
 // ---- messaging ----
@@ -149,6 +156,7 @@ if (!apiEnabled)
 }
 
 app.UseEnviroWatchExceptionHandler();
+app.UseMiddleware<ApiResponseHeadersMiddleware>();
 app.UseRouting();
 if (apiEnabled)
 {
@@ -158,6 +166,12 @@ if (apiEnabled)
 
 app.MapEnviroWatchHealth();
 app.MapGet("/", () => Results.Ok(new { service = "notification", status = "alive" }));
+
+if (apiEnabled)
+{
+    // Trên cả group: endpoint thêm sau mặc định cần đăng nhập. /health và / nằm ngoài group.
+    app.MapGroup("/api/v1").RequireAuthorization().MapInboxEndpoints();
+}
 
 await app.RunAsync();
 
