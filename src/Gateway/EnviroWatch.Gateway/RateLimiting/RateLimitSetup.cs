@@ -37,7 +37,7 @@ public static class RateLimitSetup
             {
                 var policy = ctx.HttpContext.GetEndpoint()?.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName ?? "unknown";
                 GatewayItems.SetReason(ctx.HttpContext, "rate-limit:" + policy);
-                return new ValueTask(GatewayProblems.WriteAsync(ctx.HttpContext, GatewayProblem.TooManyRequests, RetryAfter(ctx.Lease, s)));
+                return new ValueTask(GatewayProblems.WriteAsync(ctx.HttpContext, GatewayProblem.TooManyRequests, RetryAfter(s)));
             };
 
             o.AddPolicy(GatewayRateLimitPolicies.AuthStrict, ctx => ByClient(ctx, "strict", s.AuthStrict, s));
@@ -60,11 +60,13 @@ public static class RateLimitSetup
         AutoReplenishment = true,
     };
 
-    /// <summary>Lease không mang <c>RetryAfter</c> thì đợi một đoạn của cửa sổ trượt (lúc sớm nhất có permit được trả lại).</summary>
-    public static TimeSpan RetryAfter(RateLimitLease lease, RateLimitSettings s) =>
-        lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) && wait > TimeSpan.Zero ? wait : RetryAfter(s);
-
-    public static TimeSpan RetryAfter(RateLimitSettings s) => s.Window / s.SegmentsPerWindow;
+    /// <summary>
+    /// <c>Retry-After</c> = độ dài CẢ cửa sổ, đọc từ cấu hình (quyết định sau Bước 3b), cho MỌI lớp (flood, auth-strict, auth-token, data, account,
+    /// introspect). Không dùng một đoạn của cửa sổ trượt: khi burst dồn trong một đoạn, permit chỉ trở lại sau cả cửa sổ, nên giá trị một đoạn làm
+    /// client làm đúng theo header nhận thêm nhiều 429 (đã thấy thật ở 3b: Retry-After 10 nhưng hạn mức đặt lại sau ~61 s). Giá trị bảo thủ: client
+    /// đợi đúng số này thì chắc chắn qua.
+    /// </summary>
+    public static TimeSpan RetryAfter(RateLimitSettings s) => s.Window;
 
     /// <summary>Khóa IP đã qua trần do L1 tính. Không có (không thể xảy ra vì L1 chạy cho mọi request) thì dùng phân vùng tràn, không tạo mới.</summary>
     public static string ClientKey(HttpContext ctx) => GatewayItems.Client(ctx) ?? ClientPartitionRegistry.Overflow;

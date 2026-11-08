@@ -56,6 +56,6 @@ public sealed class FloodGuardMiddleware
             cors.ApplyResult(cors.EvaluatePolicy(ctx, policy), ctx.Response);
         }
 
-        await GatewayProblems.WriteAsync(ctx, GatewayProblem.TooManyRequests, RateLimitSetup.RetryAfter(lease, options.Value.RateLimiting));
+        await GatewayProblems.WriteAsync(ctx, GatewayProblem.TooManyRequests, RateLimitSetup.RetryAfter(options.Value.RateLimiting));
     }
 }

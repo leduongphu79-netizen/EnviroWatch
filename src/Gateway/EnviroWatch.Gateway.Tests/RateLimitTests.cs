@@ -49,6 +49,70 @@ public class RateLimitTests
         Assert.Equal(before, f.Stub.Requests.Count);
     }
 
+    // ---------- Retry-After = độ dài CẢ cửa sổ, từ cấu hình, cho mọi lớp (quyết định sau Bước 3b) ----------
+
+    public static TheoryData<string, string, string?, int> EveryLayer => new()
+    {
+        { "Flood", "/health", null, 60 },
+        { "AuthStrict", "/api/identity/auth/login", null, 60 },
+        { "AuthToken", "/api/identity/auth/refresh", null, 60 },
+        { "DataAnonymous", Data, null, 60 },
+        { "DataUser", Data, "user", 60 },
+        { "Account", "/api/identity/me", "user", 60 },
+    };
+
+    private static async Task<HttpResponseMessage> FirstRejection(GatewayFactory f, string path, string? role)
+    {
+        var client = f.Client();
+        var token = role is null ? null : f.Token(role);
+        var method = path.Contains("/auth/", StringComparison.Ordinal) ? HttpMethod.Post : HttpMethod.Get;
+        for (var i = 0; i < 10; i++)
+        {
+            var r = await client.Send(method, path, token);
+            if (r.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                return r;
+            }
+        }
+
+        throw new InvalidOperationException("no 429 within 10 requests");
+    }
+
+    private static int RetryAfterSeconds(HttpResponseMessage r) =>
+        int.Parse(r.Headers.GetValues("Retry-After").Single(), System.Globalization.CultureInfo.InvariantCulture);
+
+    [Theory]
+    [MemberData(nameof(EveryLayer))]
+    public async Task Retry_after_is_the_whole_window_for_every_layer(string limit, string path, string? role, int expectedSeconds)
+    {
+        var settings = new List<(string, string)> { (limit, "1") };
+        if (limit == "Flood")
+        {
+            settings.AddRange(new[] { "DataAnonymous", "DataUser", "DataDeveloper", "AuthStrict", "AuthToken", "Account", "Introspect" }.Select(k => (k, "1")));
+            settings[0] = ("Flood", "2");
+        }
+
+        using var f = With(settings.ToArray());
+        var rejected = await FirstRejection(f, path, role);
+
+        Assert.Equal(expectedSeconds, RetryAfterSeconds(rejected));
+        Assert.Equal("too-many-requests", await rejected.ProblemCode());
+    }
+
+    [Theory]
+    [InlineData("00:02:00", "6", 120)]
+    [InlineData("00:05:00", "10", 300)]
+    [InlineData("00:00:30", "3", 30)]
+    [InlineData("00:00:01.500", "1", 2)]   // làm tròn LÊN, luôn ≥ 1
+    public async Task Retry_after_follows_the_configured_window(string window, string segments, int expectedSeconds)
+    {
+        using var f = With(("DataAnonymous", "1"), ("Window", window), ("SegmentsPerWindow", segments));
+        var rejected = await FirstRejection(f, Data, null);
+        var seconds = RetryAfterSeconds(rejected);
+        Assert.Equal(expectedSeconds, seconds);
+        Assert.True(seconds > 0);
+    }
+
     [Fact]
     public async Task Flood_limit_covers_every_request_including_health_and_unknown_paths()
     {

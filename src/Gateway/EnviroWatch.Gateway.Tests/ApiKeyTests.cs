@@ -178,7 +178,9 @@ public class ApiKeyTests
         var limited = await WithKey(f, IntrospectionStub.NewKey());
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
         Assert.Equal("too-many-requests", await limited.ProblemCode());
-        Assert.NotNull(limited.Headers.RetryAfter);
+
+        // Retry-After = cả cửa sổ (mặc định 60 s), như mọi lớp khác.
+        Assert.Equal("60", limited.Headers.GetValues("Retry-After").Single());
     }
 
     [Fact]

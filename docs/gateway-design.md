@@ -174,7 +174,7 @@ request ─▶ RequestId ─▶ xóa header nội bộ ─▶ CORS ─▶ [L1 fl
 - Dùng `System.Threading.RateLimiting` / `Microsoft.AspNetCore.RateLimiting` (**có sẵn trong shared framework, không thêm package**). L3 gắn qua
   `RateLimiterPolicy` của từng route YARP; L1, L2 là middleware riêng dùng `PartitionedRateLimiter` (chạy **trước** xác thực, điều mà
   `UseRateLimiter` sau xác thực không làm được).
-- **Bị chặn → 429** + `Retry-After` (giây, làm tròn lên, lấy từ `MetadataName.RetryAfter` của lease) + ProblemDetails `too-many-requests`. Thân giống
+- **Bị chặn → 429** + `Retry-After` (giây, làm tròn lên, = độ dài CẢ cửa sổ `Gateway:RateLimiting:Window` cho mọi lớp — quyết định sau Bước 3b, vì một đoạn của cửa sổ trượt quá thấp khi burst dồn trong một đoạn) + ProblemDetails `too-many-requests`. Thân giống
   nhau ở mọi lớp (không nói lớp nào chặn, để kẻ tấn công khó dò ngưỡng); log ghi lớp.
 - Cửa sổ trượt thay cửa sổ cố định: cửa sổ cố định cho phép gấp đôi hạn mức quanh mốc đổi cửa sổ.
 - Dashboard ẩn danh 120 / phút / IP: một lần mở trang ≈ 6 request (regions, metrics, map, fires, current, history); nhiều người sau cùng NAT (ký túc
