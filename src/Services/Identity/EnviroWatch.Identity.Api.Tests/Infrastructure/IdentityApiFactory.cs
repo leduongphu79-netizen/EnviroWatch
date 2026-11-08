@@ -77,7 +77,10 @@ public sealed class IdentityApiFactory : WebApplicationFactory<Program>
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Time);
 
-            foreach (var hosted in services.Where(d => d.ImplementationType == typeof(SchemaBootstrapService) || d.ImplementationType == typeof(MaintenanceService)).ToList())
+            foreach (var hosted in services.Where(d =>
+                         d.ImplementationType == typeof(SchemaBootstrapService)
+                         || d.ImplementationType == typeof(MaintenanceService)
+                         || d.ImplementationType == typeof(SubscriptionSnapshotPublisherService)).ToList())
             {
                 services.Remove(hosted);
             }

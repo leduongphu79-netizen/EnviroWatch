@@ -21,6 +21,23 @@ public sealed class IdentityServiceOptions
     public MaintenanceOptions Maintenance { get; set; } = new();
 
     public ApiKeyOptions ApiKeys { get; set; } = new();
+
+    public SubscriptionSyncOptions SubscriptionSync { get; set; } = new();
+}
+
+public sealed class SubscriptionSyncOptions
+{
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Độ trễ đồng bộ tối đa khi hệ thống khỏe. Cùng <see cref="BatchSize"/> là giới hạn tốc độ: 100 / 5 s = 20 user/giây.</summary>
+    public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(5);
+
+    public int BatchSize { get; set; } = 100;
+
+    /// <summary>Thời gian chờ broker cho mỗi message; broker sập thì publish không được treo vô hạn.</summary>
+    public TimeSpan PublishTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    public TimeSpan MaxBackoff { get; set; } = TimeSpan.FromSeconds(60);
 }
 
 public sealed class ApiKeyOptions
@@ -105,6 +122,17 @@ public sealed class IdentityServiceOptionsValidator : IValidateOptions<IdentityS
         if (o.Maintenance.Interval < TimeSpan.FromMinutes(1))
         {
             errors.Add("Identity:Maintenance:Interval phải ≥ 1 phút.");
+        }
+
+        var sync = o.SubscriptionSync;
+        if (sync.PollInterval < TimeSpan.FromSeconds(1) || sync.PublishTimeout <= TimeSpan.Zero || sync.MaxBackoff < TimeSpan.FromSeconds(1))
+        {
+            errors.Add("Identity:SubscriptionSync: PollInterval ≥ 1 giây, PublishTimeout > 0, MaxBackoff ≥ 1 giây.");
+        }
+
+        if (sync.BatchSize is < 1 or > 1000)
+        {
+            errors.Add("Identity:SubscriptionSync:BatchSize phải trong khoảng 1..1000.");
         }
 
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);

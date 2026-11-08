@@ -10,8 +10,10 @@ using EnviroWatch.Identity.Api.Domain.Admin;
 using EnviroWatch.Identity.Api.Domain.ApiKeys;
 using EnviroWatch.Identity.Api.Domain.Security;
 using EnviroWatch.Identity.Api.Domain.Subscriptions;
+using EnviroWatch.Identity.Api.Domain.SubscriptionSync;
 using EnviroWatch.Identity.Api.Hosting;
 using EnviroWatch.Identity.Api.Hosting.Security;
+using EnviroWatch.Identity.Api.Messaging;
 using MassTransit;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.RateLimiting;
@@ -53,6 +55,7 @@ builder.Services.AddSingleton<IRefreshTokenStore, PostgresRefreshTokenStore>();
 builder.Services.AddSingleton<ILoginThrottleStore, PostgresLoginThrottleStore>();
 builder.Services.AddSingleton<ISubscriptionStore, PostgresSubscriptionStore>();
 builder.Services.AddSingleton<IApiKeyStore, PostgresApiKeyStore>();
+builder.Services.AddSingleton<ISnapshotOutbox, PostgresSnapshotOutbox>();
 
 // ---- bảo mật ----
 builder.Services.AddSingleton<IPasswordHasher, BCryptPasswordHasher>();
@@ -65,6 +68,8 @@ builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<SubscriptionService>();
 builder.Services.AddSingleton<AdminService>();
 builder.Services.AddSingleton<ApiKeyService>();
+builder.Services.AddSingleton<ISnapshotPublisher, MassTransitSnapshotPublisher>();
+builder.Services.AddSingleton<SnapshotPublishRunner>();
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
 builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
@@ -92,7 +97,7 @@ builder.Services.AddRateLimiter(o =>
 builder.Services.AddHostedService<SchemaBootstrapService>();
 builder.Services.AddHostedService<MaintenanceService>();
 
-// Phase 1: bus không consumer, không publish — giữ để Phase 2 (event subscription, design §9) không phải đổi compose.
+// Bus không consumer; chỉ publisher nền dùng để phát snapshot subscription (docs/subscription-sync-design.md §2).
 builder.Services.AddMassTransit(x =>
 {
     x.UsingRabbitMq((ctx, cfg) =>
@@ -104,9 +109,15 @@ builder.Services.AddMassTransit(x =>
         {
             h.Username(user);
             h.Password(pass);
+
+            // Tường minh, không dựa vào mặc định: đánh dấu "đã phát" chỉ đúng khi broker đã xác nhận.
+            h.PublisherConfirmation = true;
         });
     });
 });
+
+// Đăng ký SAU AddMassTransit: hosted service start theo thứ tự, bus đã khởi động khi lượt đầu chạy.
+builder.Services.AddHostedService<SubscriptionSnapshotPublisherService>();
 
 builder.Services.AddEnviroWatchHealthChecks();
 
