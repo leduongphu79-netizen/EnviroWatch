@@ -41,7 +41,7 @@ export class RateLimitBlocks {
 
   remainingMs(scope: RateScope): number {
     const remaining = this.readUntil(scope) - this.clock.now();
-    return remaining > 0 ? Math.min(remaining, MAX_BLOCK_MS) : 0;
+    return remaining > 0 ? remaining : 0;
   }
 
   clearUserScopes(): void {
@@ -75,6 +75,8 @@ export class RateLimitBlocks {
     }
 
     const stored = raw === null ? 0 : Number(raw);
-    return Math.max(inMemory, Number.isFinite(stored) ? stored : 0);
+    // Qua xa hon muc ghi duoc la gia tri bi sua hoac hong: bo qua. Chi kep luc doc thi moc van o tuong lai xa, va bi chan mai mai.
+    const usable = Number.isFinite(stored) && stored <= this.clock.now() + MAX_BLOCK_MS ? stored : 0;
+    return Math.max(inMemory, usable);
   }
 }

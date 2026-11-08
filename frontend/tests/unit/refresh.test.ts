@@ -45,6 +45,30 @@ describe.each<LockKind>(['web-locks', 'lease'])('RefreshCoordinator with %s', lo
     expect(world.identity.refreshCalls).toBe(1);
   });
 
+  it('five concurrent calls in one tab send exactly one request', async () => {
+    const world = new World(lockKind);
+    const a = world.openTab();
+    const signedIn = world.signIn(a);
+
+    const results = await world.clock.settle(Promise.all(Array.from({ length: 5 }, () => a.coordinator.ensureFresh(signedIn.accessToken))));
+
+    expect(world.identity.refreshCalls).toBe(1);
+    expect(new Set(results.map(r => r.accessToken)).size).toBe(1);
+  });
+
+  // Khi thanh cong, khoa + doc lai da du. Chi khi THAT BAI single-flight moi co tac dung: khong co no, moi loi goi dang cho se tu thu lai.
+  it('five concurrent calls in one tab do not hammer a failing server', async () => {
+    const world = new World(lockKind);
+    const a = world.openTab();
+    const signedIn = world.signIn(a);
+    world.identity.nextRefresh = () => new Response(JSON.stringify({ type: 'x/problems/upstream-unavailable' }), { status: 503 });
+
+    const results = await world.clock.settle(Promise.allSettled(Array.from({ length: 5 }, () => a.coordinator.ensureFresh(signedIn.accessToken))));
+
+    expect(world.identity.refreshCalls).toBe(1);
+    expect(results.every(r => r.status === 'rejected' && r.reason instanceof RefreshTransientError)).toBe(true);
+  });
+
   it('the losing tab does not call the server again after waiting for the lock', async () => {
     const world = new World(lockKind);
     const a = world.openTab();

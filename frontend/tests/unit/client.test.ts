@@ -252,6 +252,17 @@ describe('ApiClient proactive refresh', () => {
     expect(world.identity.refreshCalls).toBe(0);
   });
 
+  it('does not even take the lock while the token is comfortably valid', async () => {
+    const { world, tab, client } = harness();
+    world.signIn(tab);
+    await world.clock.advance(lifetime - 61_000);
+    const ensureFresh = vi.spyOn(tab.coordinator, 'ensureFresh');
+
+    await client.request(PATH, REQUIRED);
+
+    expect(ensureFresh).not.toHaveBeenCalled();
+  });
+
   it('refreshes with 59 seconds left and sends the new token', async () => {
     const { world, tab, client, calls } = harness();
     const first = world.signIn(tab);

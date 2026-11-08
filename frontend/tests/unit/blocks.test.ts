@@ -68,17 +68,26 @@ describe('RateLimitBlocks', () => {
     expect(blocks.remainingMs('account')).toBe(60_000);
   });
 
-  it('caps an absurd Retry-After at one hour', () => {
-    const { blocks } = build();
+  it('caps an absurd Retry-After at one hour, and really frees itself after that hour', async () => {
+    const { clock, blocks } = build();
 
     blocks.block('account', 999_999);
-
     expect(blocks.remainingMs('account')).toBe(3_600_000);
+
+    await clock.advance(3_600_000);
+    expect(blocks.remainingMs('account')).toBe(0);
   });
 
-  it('caps a tampered stored value at one hour', () => {
+  it('ignores a stored value further away than any block it could have written', () => {
     const { clock, storage } = build();
-    storage.data.set('ew.blockedUntil.account', String(clock.now() + 999_999_999));
+    storage.data.set('ew.blockedUntil.account', String(clock.now() + 3_600_001));
+
+    expect(new RateLimitBlocks(storage.tab(), clock).remainingMs('account')).toBe(0);
+  });
+
+  it('accepts a stored value at exactly the one hour limit', () => {
+    const { clock, storage } = build();
+    storage.data.set('ew.blockedUntil.account', String(clock.now() + 3_600_000));
 
     expect(new RateLimitBlocks(storage.tab(), clock).remainingMs('account')).toBe(3_600_000);
   });

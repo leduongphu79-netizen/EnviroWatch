@@ -29,6 +29,7 @@ describe('safeRedirect', () => {
     ['/\t/evil.example'],
     ['/\n/evil.example'],
     ['/\u0000x'],
+    ['//envirowatch.invalid/x'],
     ['/.//evil.example'],
     ['/a/..//evil.example'],
     ['/a/../..//evil.example'],
