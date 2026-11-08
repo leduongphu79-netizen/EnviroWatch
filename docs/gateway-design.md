@@ -61,6 +61,10 @@ Cột "Xác thực": **ẩn danh** = không cần, nhưng nếu gửi kèm thôn
 | I12 | `GET /api/identity/admin/users` | `/api/v1/admin/users` (giữ query) | admin | không | `account` |
 | I13 | `POST /api/identity/admin/users/{id}/disable` · `/enable` | `/api/v1/admin/users/{id}/disable` · `/enable` | admin | không | `account` |
 | I14 | `PUT /api/identity/admin/users/{id}/role` | `/api/v1/admin/users/{id}/role` | admin | không | `account` |
+| N1 | `GET /api/notifications` | notification `/api/v1/notifications` (giữ query) | đăng nhập | không | `account` |
+| N2 | `GET /api/notifications/unread-count` | `/api/v1/notifications/unread-count` | đăng nhập | không | `account` |
+| N3 | `POST /api/notifications/{id}/read` | `/api/v1/notifications/{id}/read` | đăng nhập | không | `account` |
+| N4 | `POST /api/notifications/read-all` | `/api/v1/notifications/read-all` | đăng nhập | không | `account` |
 | G1 | `GET /health` | Gateway tự trả (§10) | ẩn danh | — | chỉ `flood` |
 | G2 | `GET /` | Gateway tự trả `{service, status}` (giữ như hiện tại) | ẩn danh | — | chỉ `flood` |
 | — | `OPTIONS` (preflight) mọi đường trên | CORS middleware trả, **không** chuyển tiếp (§5) | — | — | chỉ `flood` |
@@ -150,6 +154,11 @@ Gateway** tới khi hết hạn (≤ 15 phút + 30 s skew). Với bảng route �
 **Đề xuất A.** Lý do: với allowlist hiện tại, Identity luôn là lớp kiểm cuối cho mọi thứ cần đăng nhập; B/C chỉ trả giá phụ thuộc mà không mua
 thêm an toàn. Ghi vào §13 và CLAUDE.md.
 
+> **Thay đổi 2026-11-08 (`docs/notification-api-design.md` §4.5, §6.3).** Bất biến nay là: route cần đăng nhập ⇒ cluster thuộc `RouteFacts.SelfAuthenticatingClusters`
+> = {`identity-cluster`, `notification-cluster}`: service **tự kiểm JWT** (cùng tham số, có test đối chiếu), Gateway không bao giờ là lớp kiểm duy nhất. Bất biến này **yếu hơn** bản cũ: nó **không còn** đảm bảo thu hồi
+> tức thì, vì Notification không có `token_version`. Với N1–N4 không ai kiểm `tv`: token đã thu hồi đọc / đánh dấu đã đọc thông báo **của chính chủ** tối đa 15 phút 30 giây (đã chấp nhận). Mọi `/me/*`, `/admin/*` vẫn do Identity kiểm `tv`.
+> `RouteTableValidator` từ chối khởi động nếu route `notification-cluster` để `anonymous` hoặc nhận API key. Tập cluster là hằng trong mã, không phải cấu hình.
+
 ## 4. Giới hạn tần suất
 
 ### 4.1 Lớp và thứ tự (thứ tự middleware là một phần của thiết kế bảo mật)
@@ -233,7 +242,7 @@ request ─▶ RequestId ─▶ xóa header nội bộ ─▶ CORS ─▶ [L1 fl
 | `X-User-*`, `X-Internal-*`, `X-Gateway-*`, `X-Auth-*` (tiền tố, không phân biệt hoa thường) | **Xóa** | Không service nào được phép tin danh tính từ header do client gửi; xóa ngay cả khi hôm nay chưa service nào đọc, để mai thêm không thành lỗ hổng |
 | `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `X-Original-*`, `X-Client-IP` | **Xóa** (trừ khi đến từ `KnownProxies`, §4.3); YARP đặt lại `X-Forwarded-For/Proto/Host` | Chống giả IP / host xuôi dòng |
 | `X-Api-Key` | **Xóa** sau khi xác thực | Service không cần; giảm chỗ bí mật có thể vào log |
-| `Authorization` | Giữ sang **identity**; **xóa** sang **environmental** | Identity tự kiểm token (bắt buộc, cổng 5001 lộ ra host). Environmental công khai, không kiểm JWT (Environmental §7 đã chừa chỗ — khi bật thì xem lại). Câu hỏi 10 |
+| `Authorization` | Giữ sang **identity** và **notification** (`SelfAuthenticatingClusters`); **xóa** sang **environmental** | Hai service này tự kiểm token (bắt buộc, cổng 5001 / 5003 lộ ra host). Environmental công khai, không kiểm JWT (Environmental §7 đã chừa chỗ — khi bật thì xem lại). Câu hỏi 10 |
 | `Cookie` | Xóa | Hệ thống không dùng cookie |
 | `X-Request-Id` | Đặt (§6.2) | |
 

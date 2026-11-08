@@ -11,6 +11,13 @@ public sealed record RouteFacts(string RouteId, string ClusterId, string Authori
 {
     public const string IdentityCluster = "identity-cluster";
     public const string EnvironmentalCluster = "environmental-cluster";
+    public const string NotificationCluster = "notification-cluster";
+
+    /// <summary>
+    /// Cluster mà service TỰ kiểm JWT (cùng tham số, có test đối chiếu) và không tin header danh tính: route cần đăng nhập chỉ được trỏ tới đây, và chỉ tới đây <c>Authorization</c>
+    /// mới được chuyển tiếp (design §3, notification-api-design §6.3). Hằng trong mã, không phải cấu hình: thêm cluster phải sửa mã + test, ai sửa <c>appsettings.json</c> không làm yếu được bất biến.
+    /// </summary>
+    public static IReadOnlySet<string> SelfAuthenticatingClusters { get; } = new HashSet<string>(StringComparer.Ordinal) { IdentityCluster, NotificationCluster };
 
     /// <summary>Route chấp nhận <c>X-Api-Key</c> (chỉ dữ liệu Environmental, design §1).</summary>
     public const string ApiKeyMetadata = "Gateway.ApiKey";

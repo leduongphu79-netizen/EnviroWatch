@@ -200,17 +200,96 @@ public class RouteTableTests : IClassFixture<RouteTableTests.Fixture>
     {
         var (routes, clusters) = RealConfig();
         Assert.Empty(RouteTableValidator.Validate(routes, clusters));
-        Assert.Equal(21, routes.Count);
+        Assert.Equal(25, routes.Count);
         Assert.Equal(6, routes.Count(r => RouteFacts.From(r).AcceptsApiKey));
         Assert.Equal(4, routes.Count(r => RouteFacts.From(r).IgnoresAuthorizationHeader));
     }
 
-    /// <summary>Bất biến design §3: route cần đăng nhập ⇒ identity-cluster (nơi kiểm token_version).</summary>
+    /// <summary>Bất biến design §3: route cần đăng nhập ⇒ cluster tự kiểm JWT. Gateway không bao giờ là lớp kiểm duy nhất.</summary>
     [Fact]
-    public void Every_route_that_needs_a_login_targets_identity()
+    public void Every_route_that_needs_a_login_targets_a_cluster_that_verifies_the_token_itself()
     {
         var (routes, _) = RealConfig();
-        Assert.All(routes.Where(r => r.AuthorizationPolicy != "anonymous"), r => Assert.Equal(RouteFacts.IdentityCluster, r.ClusterId));
+        Assert.All(routes.Where(r => r.AuthorizationPolicy != "anonymous"), r => Assert.Contains(r.ClusterId!, RouteFacts.SelfAuthenticatingClusters));
+    }
+
+    [Fact]
+    public void Self_authenticating_clusters_are_exactly_identity_and_notification()
+    {
+        Assert.Equal(
+            new[] { "identity-cluster", "notification-cluster" },
+            RouteFacts.SelfAuthenticatingClusters.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>Nói rõ route nào tới cluster nào: chuyển nhầm một route sang service khác thì đỏ.</summary>
+    [Fact]
+    public void Route_families_go_to_their_own_cluster()
+    {
+        var (routes, _) = RealConfig();
+        Assert.All(routes, r =>
+        {
+            var expected = r.RouteId.Split('-')[0] switch
+            {
+                "env" => RouteFacts.EnvironmentalCluster,
+                "id" => RouteFacts.IdentityCluster,
+                "notif" => RouteFacts.NotificationCluster,
+                _ => throw new InvalidOperationException(r.RouteId),
+            };
+            Assert.Equal(expected, r.ClusterId);
+        });
+        Assert.Equal(4, routes.Count(r => r.ClusterId == RouteFacts.NotificationCluster));
+    }
+
+    public static TheoryData<string, string, string, string> NotificationRoutes => new()
+    {
+        { "notif-list", "GET", "/api/notifications", "/api/v1/notifications" },
+        { "notif-unread-count", "GET", "/api/notifications/unread-count", "/api/v1/notifications/unread-count" },
+        { "notif-read", "POST", "/api/notifications/{id}/read", "/api/v1/notifications/{id}/read" },
+        { "notif-read-all", "POST", "/api/notifications/read-all", "/api/v1/notifications/read-all" },
+    };
+
+    [Theory]
+    [MemberData(nameof(NotificationRoutes))]
+    public void Notification_routes_are_declared_exactly(string id, string method, string path, string pattern)
+    {
+        var (routes, _) = RealConfig();
+        var route = routes.Single(r => r.RouteId == id);
+        Assert.Equal(new[] { method }, route.Match.Methods);
+        Assert.Equal(path, route.Match.Path);
+        Assert.Equal(pattern, route.Transforms!.Single()["PathPattern"]);
+        Assert.Equal("gateway-user", route.AuthorizationPolicy);
+        Assert.Equal("account", route.RateLimiterPolicy);
+        Assert.False(RouteFacts.From(route).AcceptsApiKey);
+        Assert.False(RouteFacts.From(route).IgnoresAuthorizationHeader);
+    }
+
+    public static TheoryData<string, Func<RouteConfig, RouteConfig>> BrokenNotificationRoutes => new()
+    {
+        { "phải cần đăng nhập", r => r with { AuthorizationPolicy = "anonymous" } },
+        { "API key", r => r with { AuthorizationPolicy = "anonymous", Metadata = new Dictionary<string, string> { [RouteFacts.ApiKeyMetadata] = RouteFacts.Allowed } } },
+        { "API key", r => r with { Metadata = new Dictionary<string, string> { [RouteFacts.ApiKeyMetadata] = RouteFacts.Allowed } } },
+        { "bỏ qua Authorization", r => r with { Metadata = new Dictionary<string, string> { [RouteFacts.AuthorizationHeaderMetadata] = RouteFacts.Ignored } } },
+    };
+
+    [Theory]
+    [MemberData(nameof(BrokenNotificationRoutes))]
+    public void A_notification_route_that_opens_up_refuses_startup(string expectedInMessage, Func<RouteConfig, RouteConfig> breakIt)
+    {
+        var (routes, clusters) = RealConfig();
+        var broken = routes.Select(r => r.RouteId == "notif-list" ? breakIt(r) : r).ToList();
+
+        var errors = RouteTableValidator.Validate(broken, clusters);
+
+        Assert.Contains(errors, e => e.Contains("notif-list", StringComparison.Ordinal) && e.Contains(expectedInMessage, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_login_route_pointed_at_a_cluster_outside_the_set_refuses_startup()
+    {
+        var (routes, clusters) = RealConfig();
+        var broken = routes.Select(r => r.RouteId == "notif-list" ? r with { ClusterId = RouteFacts.EnvironmentalCluster } : r).ToList();
+
+        Assert.Contains(RouteTableValidator.Validate(broken, clusters), e => e.Contains("notif-list", StringComparison.Ordinal) && e.Contains("tự kiểm JWT", StringComparison.Ordinal));
     }
 
     public static TheoryData<string, Func<RouteConfig, RouteConfig>> BrokenRoutes => new()
@@ -221,7 +300,7 @@ public class RouteTableTests : IClassFixture<RouteTableTests.Fixture>
         { "AuthorizationPolicy", r => r with { AuthorizationPolicy = "default" } },
         { "RateLimiterPolicy", r => r with { RateLimiterPolicy = null } },
         { "RateLimiterPolicy", r => r with { RateLimiterPolicy = "disable" } },
-        { "token_version", r => r with { AuthorizationPolicy = "gateway-user" } },
+        { "tự kiểm JWT", r => r with { AuthorizationPolicy = "gateway-user" } },
         { "PathPattern", r => r with { Transforms = [new Dictionary<string, string> { ["PathPattern"] = "/internal/api-keys/introspect" }] } },
         { "PathPattern", r => r with { Transforms = [] } },
         { "internal", r => r with { Match = r.Match with { Path = "/api/environmental/internal/regions" } } },
@@ -250,6 +329,6 @@ public class RouteTableTests : IClassFixture<RouteTableTests.Fixture>
         Assert.Contains(RouteTableValidator.Validate(apiKeyOnIdentity, clusters), e => e.Contains("id-alert-rules", StringComparison.Ordinal));
 
         var noTimeout = clusters.Select(c => c with { HttpRequest = null }).ToList();
-        Assert.Equal(2, RouteTableValidator.Validate(routes, noTimeout).Count(e => e.Contains("ActivityTimeout", StringComparison.Ordinal)));
+        Assert.Equal(3, RouteTableValidator.Validate(routes, noTimeout).Count(e => e.Contains("ActivityTimeout", StringComparison.Ordinal)));
     }
 }

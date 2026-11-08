@@ -12,7 +12,8 @@ public sealed class RouteTableCheck;
 /// Allowlist (design §1, quyết định câu 1) chỉ an toàn nếu không ai thêm được route "mở" do quên. Gateway TỪ CHỐI KHỞI ĐỘNG khi một route:
 /// dùng catch-all; thiếu <c>Methods</c>; thiếu / sai <c>AuthorizationPolicy</c> hay <c>RateLimiterPolicy</c>; không ánh xạ vào <c>/api/v1/</c>
 /// của service (endpoint nội bộ của Identity nằm NGOÀI <c>/api/v1</c>, Tầng 2); có đoạn <c>internal</c>; hoặc vi phạm bất biến §3 —
-/// route cần đăng nhập phải trỏ tới Identity, nơi DUY NHẤT kiểm <c>token_version</c> (thu hồi tức thì).
+/// route cần đăng nhập phải trỏ tới cluster TỰ KIỂM JWT (<see cref="RouteFacts.SelfAuthenticatingClusters"/>), để Gateway không bao giờ là lớp kiểm duy nhất. Bất biến này
+/// KHÔNG còn đảm bảo thu hồi tức thì: Notification không có <c>token_version</c> (notification-api-design §4.5, §6.3).
 /// </summary>
 public sealed class RouteTableValidator : IValidateOptions<RouteTableCheck>
 {
@@ -87,9 +88,15 @@ public sealed class RouteTableValidator : IValidateOptions<RouteTableCheck>
             }
 
             var anonymous = string.Equals(route.AuthorizationPolicy, GatewayPolicies.Anonymous, StringComparison.OrdinalIgnoreCase);
-            if (!anonymous && route.ClusterId != RouteFacts.IdentityCluster)
+            if (!anonymous && (route.ClusterId is null || !RouteFacts.SelfAuthenticatingClusters.Contains(route.ClusterId)))
             {
-                errors.Add($"Route '{id}': route cần đăng nhập phải trỏ tới {RouteFacts.IdentityCluster} (chỉ Identity kiểm token_version, design §3).");
+                errors.Add($"Route '{id}': route cần đăng nhập phải trỏ tới cluster tự kiểm JWT ({string.Join(", ", RouteFacts.SelfAuthenticatingClusters)}), design §3.");
+            }
+
+            // Mọi dữ liệu của cluster này là dữ liệu cá nhân; route ẩn danh sẽ làm Gateway bỏ qua kiểm token ở lớp ngoài.
+            if (anonymous && route.ClusterId == RouteFacts.NotificationCluster)
+            {
+                errors.Add($"Route '{id}': mọi route của {RouteFacts.NotificationCluster} phải cần đăng nhập.");
             }
 
             if (facts.AcceptsApiKey && (!anonymous || route.ClusterId != RouteFacts.EnvironmentalCluster

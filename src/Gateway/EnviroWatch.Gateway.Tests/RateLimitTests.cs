@@ -188,6 +188,20 @@ public class RateLimitTests
         Assert.Equal(HttpStatusCode.OK, (await client.Get("/api/identity/me", f.Token())).StatusCode);
     }
 
+    /// <summary>Câu 10: notification dùng chung policy <c>account</c>, và chung NGÂN SÁCH với /me của cùng người dùng (Bước 3c đo tab thăm dò).</summary>
+    [Fact]
+    public async Task Notification_routes_share_the_account_budget_of_the_user()
+    {
+        using var f = With(("Account", "2"));
+        var client = f.Client();
+        var alice = f.Token();
+
+        Assert.Equal(HttpStatusCode.OK, (await client.Get("/api/notifications/unread-count", alice)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.Get("/api/identity/me", alice)).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await client.Get("/api/notifications", alice)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.Get("/api/notifications", f.Token())).StatusCode);
+    }
+
     [Fact]
     public async Task Spoofed_forwarding_headers_do_not_escape_the_ip_partition()
     {

@@ -35,6 +35,10 @@ public class AuthorizationMatrixTests : IClassFixture<AuthorizationMatrixTests.F
         { "GET", "/api/identity/admin/users", 401, 403, 403, 200 },
         { "POST", "/api/identity/admin/users/0b1c2d3e-0000-4000-8000-000000000002/disable", 401, 403, 403, 200 },
         { "PUT", "/api/identity/admin/users/0b1c2d3e-0000-4000-8000-000000000002/role", 401, 403, 403, 200 },
+        { "GET", "/api/notifications", 401, 200, 200, 200 },
+        { "GET", "/api/notifications/unread-count", 401, 200, 200, 200 },
+        { "POST", "/api/notifications/read-all", 401, 200, 200, 200 },
+        { "POST", "/api/notifications/0b1c2d3e-0000-4000-8000-000000000003/read", 401, 200, 200, 200 },
     };
 
     [Theory]
@@ -80,6 +84,58 @@ public class AuthorizationMatrixTests : IClassFixture<AuthorizationMatrixTests.F
         var expired = TokenForge.Sign(_f.Factory.SigningKey, TokenForge.Claims(), TestData.Now.AddHours(-1));
         var response = await _f.Factory.Client().Send(HttpMethod.Post, path, expired);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("GET", "/api/notifications")]
+    [InlineData("GET", "/api/notifications/unread-count")]
+    [InlineData("POST", "/api/notifications/read-all")]
+    [InlineData("POST", "/api/notifications/0b1c2d3e-0000-4000-8000-000000000003/read")]
+    public async Task Notification_routes_refuse_bad_tokens_and_api_keys_without_forwarding(string method, string path)
+    {
+        var client = _f.Factory.Client();
+        var http = new HttpMethod(method);
+        var expired = TokenForge.Sign(_f.Factory.SigningKey, TokenForge.Claims(), TestData.Now.AddHours(-1));
+        var forged = TokenForge.Sign(TestData.NewSigningKey(), TokenForge.Claims(), TestData.Now);
+        var before = _f.Factory.Stub.Requests.Count;
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.Send(http, path, expired)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.Send(http, path, forged)).StatusCode);
+
+        var withKey = await client.Send(http, path, apiKey: "ewk_aaaaaaaaaaaa_" + new string('b', 43));
+        Assert.Equal(HttpStatusCode.Unauthorized, withKey.StatusCode);
+        Assert.Equal("credential-not-accepted", await withKey.ProblemCode());
+
+        Assert.Equal(before, _f.Factory.Stub.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("DELETE", "/api/notifications")]
+    [InlineData("POST", "/api/notifications")]
+    [InlineData("POST", "/api/notifications/unread-count")]
+    [InlineData("GET", "/api/notifications/read-all")]
+    [InlineData("GET", "/api/notifications/0b1c2d3e-0000-4000-8000-000000000003/read")]
+    [InlineData("GET", "/api/notifications/0b1c2d3e-0000-4000-8000-000000000003")]
+    [InlineData("GET", "/api/notifications/health")]
+    [InlineData("GET", "/api/notifications/internal/anything")]
+    [InlineData("POST", "/api/notifications/a/b/read")]
+    public async Task Undeclared_notification_paths_and_methods_are_404_without_forwarding(string method, string path)
+    {
+        var before = _f.Factory.Stub.Requests.Count;
+        var response = await _f.Factory.Client().Send(new HttpMethod(method), path, _f.Factory.Token());
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(before, _f.Factory.Stub.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("GET", "/api/notifications?limit=2&cursor=abc&unread=true", "/api/v1/notifications?limit=2&cursor=abc&unread=true")]
+    [InlineData("GET", "/api/notifications/unread-count", "/api/v1/notifications/unread-count")]
+    [InlineData("POST", "/api/notifications/read-all", "/api/v1/notifications/read-all")]
+    [InlineData("POST", "/api/notifications/0b1c2d3e-0000-4000-8000-000000000003/read", "/api/v1/notifications/0b1c2d3e-0000-4000-8000-000000000003/read")]
+    public async Task Notification_routes_reach_the_internal_path(string method, string path, string expected)
+    {
+        await _f.Factory.Client().Send(new HttpMethod(method), path, _f.Factory.Token());
+        Assert.Equal(expected, _f.Factory.Stub.Last.PathAndQuery);
     }
 
     /// <summary>Gateway lọc vai trò bằng claim; Identity kiểm lại bằng DB (bất biến §3). Token user không mở được route developer.</summary>

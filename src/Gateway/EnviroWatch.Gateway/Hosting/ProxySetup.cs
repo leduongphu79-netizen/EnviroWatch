@@ -19,8 +19,8 @@ public static class ProxyTransforms
             // Service không cần API key; bỏ để bí mật không vào log của service.
             headers.Remove(CredentialGuardMiddleware.ApiKeyHeader);
 
-            // Environmental công khai và không kiểm JWT: không gửi token tới nơi không dùng nó.
-            if (clusterId != RouteFacts.IdentityCluster)
+            // Chỉ service tự kiểm JWT mới nhận token. Environmental công khai và không kiểm JWT: không gửi token tới nơi không dùng nó.
+            if (clusterId is null || !RouteFacts.SelfAuthenticatingClusters.Contains(clusterId))
             {
                 headers.Authorization = null;
             }

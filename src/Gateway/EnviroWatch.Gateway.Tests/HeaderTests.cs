@@ -73,6 +73,35 @@ public class HeaderTests : IClassFixture<HeaderTests.Fixture>
         Assert.False(_f.Factory.Stub.Last.Has("Authorization"));
     }
 
+    /// <summary>Notification tự kiểm JWT (cổng service gọi thẳng được ở dev), nên phải nhận token; hai chiều với ca Environmental ở trên.</summary>
+    [Theory]
+    [InlineData("GET", "/api/notifications")]
+    [InlineData("GET", "/api/notifications/unread-count")]
+    [InlineData("POST", "/api/notifications/read-all")]
+    [InlineData("POST", "/api/notifications/0b1c2d3e-0000-4000-8000-000000000001/read")]
+    public async Task Authorization_goes_to_notification(string method, string path)
+    {
+        var token = _f.Factory.Token();
+        await _f.Factory.Client().Send(new HttpMethod(method), path, token);
+        Assert.Equal("Bearer " + token, _f.Factory.Stub.Last.Header("Authorization"));
+    }
+
+    [Fact]
+    public async Task Identity_headers_from_the_client_never_reach_notification()
+    {
+        var request = HttpExtensions.Request(HttpMethod.Get, "/api/notifications", _f.Factory.Token());
+        request.Headers.TryAddWithoutValidation("X-User-Id", "0b1c2d3e-0000-4000-8000-000000000099");
+        request.Headers.TryAddWithoutValidation("X-Auth-User", "someone");
+        request.Headers.TryAddWithoutValidation("X-Gateway-User", "someone");
+
+        await _f.Factory.Client().SendAsync(request);
+
+        var sent = _f.Factory.Stub.Last;
+        Assert.False(sent.Has("X-User-Id"));
+        Assert.False(sent.Has("X-Auth-User"));
+        Assert.False(sent.Has("X-Gateway-User"));
+    }
+
     [Theory]
     [InlineData("abc-123_DEF.9", true)]
     [InlineData("0123456789012345678901234567890123456789012345678901234567890123", true)]
