@@ -18,6 +18,13 @@ public class OptionsTests
     }
 
     [Fact]
+    public void Seed_is_off_in_shipped_appsettings_and_by_default()
+    {
+        Assert.False(Load().Notification.Seed.Enabled);
+        Assert.False(new SeedOptions().Enabled);
+    }
+
+    [Fact]
     public void Demo_subscribers_only_use_fake_envirowatch_local_addresses()
     {
         var (notification, smtp) = Load();

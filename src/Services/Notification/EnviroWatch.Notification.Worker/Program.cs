@@ -84,6 +84,11 @@ using (var scope = host.Services.CreateScope())
         log.LogInformation(
             "Subscription seed: {Count} configured, {Changed} inserted/updated", options.Seed.Subscriptions.Count, changed);
     }
+    else
+    {
+        var retired = await services.GetRequiredService<SubscriptionSeeder>().RetireAsync(TimeProvider.System.GetUtcNow(), CancellationToken.None);
+        log.LogInformation("Subscription seed disabled: {Retired} seed row(s) turned off", retired);
+    }
 
     // Không log Username/Password SMTP.
     log.LogInformation(

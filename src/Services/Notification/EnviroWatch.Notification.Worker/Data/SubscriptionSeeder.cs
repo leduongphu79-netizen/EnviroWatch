@@ -75,4 +75,16 @@ public sealed class SubscriptionSeeder
 
         return affected;
     }
+
+    /// <summary>
+    /// Tắt mọi dòng seed khi seed đã tắt (docs/subscription-sync-design.md §4.2): tắt cờ thôi chỉ dừng GHI, các dòng cũ vẫn <c>enabled</c> và vẫn
+    /// nhận mail. Không xóa vì <c>notifications</c> có thể đang trỏ tới. Bật seed lại thì <see cref="SeedAsync"/> bật chúng lên.
+    /// </summary>
+    /// <returns>Số dòng vừa tắt.</returns>
+    public async Task<int> RetireAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("UPDATE subscriptions SET enabled = false, updated_at = @now WHERE origin = 'seed' AND enabled");
+        cmd.Parameters.AddWithValue("now", now.ToUniversalTime());
+        return await cmd.ExecuteNonQueryAsync(ct);
+    }
 }
