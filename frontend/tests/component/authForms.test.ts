@@ -247,6 +247,19 @@ describe('LoginView', () => {
     wrapper.unmount();
   });
 
+  it('treats a partly valid success response as a failure and stores nothing', async () => {
+    const partial = { accessToken: 'x', refreshToken: 'y', expiresIn: 900, user: { id: 'u' } };
+    const { wrapper, services, router, world } = await mountView(LoginView, '/login', () => jsonResponse(partial));
+
+    await fillLogin(wrapper);
+
+    expect(services.store.read()).toBeNull();
+    expect(world.storage.data.has('ew.session')).toBe(false);
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true);
+    expect(router.currentRoute.value.path).toBe('/login');
+    wrapper.unmount();
+  });
+
   it('rejects a malformed success response without storing anything', async () => {
     const { wrapper, services } = await mountView(LoginView, '/login', () => jsonResponse({ accessToken: 'x' }));
 

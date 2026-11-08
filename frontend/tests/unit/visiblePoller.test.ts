@@ -283,6 +283,57 @@ describe('VisiblePoller', () => {
     poller.stop();
   });
 
+  it('waits 60 seconds on a 429 without Retry-After even with a shorter interval', async () => {
+    const clock = new FakeClock();
+    const visibility = new FakeVisibility();
+    let first = true;
+    const spy = vi.fn(() => {
+      if (first) {
+        first = false;
+        return Promise.reject(new ApiError({ status: 429, code: 'too-many-requests' }));
+      }
+
+      return Promise.resolve();
+    });
+    const poller = new VisiblePoller(spy, { clock, visibility, intervalMs: 10_000 });
+    poller.start();
+    await flush();
+
+    await clock.advance(59_999);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    await clock.advance(1);
+    expect(spy).toHaveBeenCalledTimes(2);
+    poller.stop();
+  });
+
+  it('does not schedule more work if the tab became hidden without an event', async () => {
+    let finish = () => {};
+    const { clock, visibility, spy, poller } = build(() => new Promise<void>(resolve => (finish = resolve)));
+    poller.start();
+    await flush();
+
+    visibility.hidden = true;
+    finish();
+    await flush();
+    await clock.advance(10 * MINUTE);
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    poller.stop();
+  });
+
+  it('does not overlap when a visibility event arrives during a slow load', async () => {
+    const { clock, visibility, spy, poller } = build(() => new Promise(() => undefined));
+    poller.start();
+    await flush();
+
+    visibility.set(false);
+    await clock.advance(3 * MINUTE);
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    poller.stop();
+  });
+
   it('keeps honouring Retry-After across a hide and show', async () => {
     let first = true;
     const { clock, visibility, spy, poller } = build(() => {

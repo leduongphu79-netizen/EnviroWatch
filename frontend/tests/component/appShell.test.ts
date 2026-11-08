@@ -121,6 +121,28 @@ describe('route announcer', () => {
     wrapper.unmount();
   });
 
+  it('does not steal focus when the first navigation finishes after mounting, as in the real app', async () => {
+    const t = makeServices();
+    // Trang dau khac "/": vi tri khoi tao cua router la "/", nen vao thang "/" thi khong kiem duoc gi.
+    const history = createMemoryHistory();
+    history.replace('/other');
+    const router = createAppRouter(history, () => t.services.store.read(), routes);
+    installRouteAnnouncer(router);
+    const { notice } = wireSessionNavigation(t.services, router, vi.fn());
+
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: { plugins: [router], provide: { [ServicesKey as symbol]: t.services, [SessionNoticeKey as symbol]: notice } },
+    });
+    await router.isReady();
+    await flushPromises();
+    await nextTick();
+
+    expect(wrapper.find('h1').exists()).toBe(true);
+    expect(document.activeElement?.tagName).not.toBe('H1');
+    wrapper.unmount();
+  });
+
   it('does not move focus when only the query changes', async () => {
     const { router, wrapper } = await mountApp();
     await router.push('/other');
@@ -197,6 +219,30 @@ describe('session navigation', () => {
 
     expect(router.currentRoute.value.name).toBe('login');
     expect(router.currentRoute.value.query['redirect']).toBe('/secret');
+    wrapper.unmount();
+  });
+
+  it('does not navigate for a sign-out made by this tab', async () => {
+    const { router, wrapper, signIn, services } = await mountApp();
+    signIn();
+    await router.push('/secret');
+
+    services.store.clear();
+    await flush();
+    await flushPromises();
+
+    expect(router.currentRoute.value.name).toBe('secret');
+    wrapper.unmount();
+  });
+
+  it('does not reload for a different user signing in from this tab', async () => {
+    const { wrapper, signIn, services, reload } = await mountApp();
+    signIn();
+
+    services.store.write({ ...services.store.read()!, user: { ...services.store.read()!.user, id: 'someone-else' } });
+    await flush();
+
+    expect(reload).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
