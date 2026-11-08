@@ -22,6 +22,7 @@ export const RULES: readonly Rule[] = [
   { name: 'document.write', pattern: /\bdocument\.write(?:ln)?\b/ },
   { name: 'eval', pattern: /\beval\s*\(/ },
   { name: 'new Function', pattern: /\bnew\s+Function\s*\(/ },
+  { name: 'string html into Leaflet', pattern: /\bhtml:\s*[`'"]|\.bind(?:Popup|Tooltip)\(\s*[`'"]|\.setPopupContent\(\s*[`'"]/ },
   { name: 'fetch outside client', pattern: /\bfetch\s*\(/, allowedIn: ['/src/api/client.ts'] },
   { name: 'refresh path outside refresh', pattern: /(?<!\.)\/auth\/refresh\b/, allowedIn: ['/src/auth/refresh.ts'] },
   { name: 'static style attribute', pattern: /(^|\s)style\s*=\s*"/m, appliesTo: /\.vue$/ },

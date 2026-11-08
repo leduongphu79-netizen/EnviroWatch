@@ -3,6 +3,10 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   plugins: [vue()],
+  resolve: {
+    // Ban ESM that cua Leaflet: UMD mac dinh khong dung duoc named import khi test tren Node.
+    alias: [{ find: /^leaflet$/, replacement: 'leaflet/dist/leaflet-src.esm.js' }],
+  },
   // Chi doc .env trong frontend/. KHONG tro ve goc repo: .env o do chua bi mat cua backend.
   envDir: '.',
   server: {
