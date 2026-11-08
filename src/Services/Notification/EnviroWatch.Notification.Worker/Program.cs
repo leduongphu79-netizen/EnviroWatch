@@ -7,10 +7,13 @@ using EnviroWatch.Notification.Worker.Domain;
 using EnviroWatch.Notification.Worker.Domain.SubscriptionSync;
 using EnviroWatch.Notification.Worker.Email;
 using EnviroWatch.Notification.Worker.Hosting;
+using EnviroWatch.Notification.Worker.Hosting.Security;
 using EnviroWatch.Notification.Worker.Messaging;
 using MassTransit;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
 using Npgsql;
 
 // WebApplication thay Generic Host (docs/notification-api-design.md §5.1): hosted service của ứng dụng vẫn start theo thứ tự đăng ký, Kestrel start sau cùng.
@@ -35,6 +38,25 @@ builder.Services.AddOptions<SmtpOptions>()
     .Bind(builder.Configuration.GetSection(SmtpOptions.SectionName))
     .ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<SmtpOptions>, SmtpOptionsValidator>();
+
+// ---- JWT (chỉ kiểm, không phát hành; design §4) ----
+// Khóa và tham số đọc từ IOptions (lười, sau Build) để biết API bật hay tắt bằng cấu hình cuối cùng. WebApplication tự chèn UseAuthentication khi có scheme đăng ký,
+// nên khi khóa rỗng phần cấu hình phải bỏ qua khóa: scheme vẫn tồn tại nhưng không có route nào cần nó, và /health không được phụ thuộc vào khóa.
+builder.Services.AddOptions<JwtOptions>()
+    .Bind(builder.Configuration.GetSection(JwtOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<JwtOptions>, JwtOptionsValidator>();
+builder.Services.AddSingleton<SymmetricSecurityKey>(sp => JwtSigningKeyRules.ToSecurityKey(sp.GetRequiredService<IOptions<JwtOptions>>().Value.SigningKey));
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
+builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+    .Configure<IOptions<JwtOptions>, IServiceProvider, TimeProvider>((o, jwt, services, time) =>
+    {
+        if (jwt.Value.IsApiEnabled)
+        {
+            JwtSetup.Configure(o, jwt.Value, services.GetRequiredService<SymmetricSecurityKey>(), time);
+        }
+    });
+builder.Services.AddAuthorization();
 
 // ---- lõi (thuần) + hạ tầng ----
 builder.Services.AddSingleton<ISubscriptionSource, PostgresSubscriptionSource>();
@@ -120,7 +142,20 @@ using (var scope = app.Services.CreateScope())
         options.EmailCooldown, options.Delivery.MaxAttempts, options.Delivery.MaxAge, options.RetrySweep.Interval);
 }
 
+var apiEnabled = app.Services.GetRequiredService<IOptions<JwtOptions>>().Value.IsApiEnabled;
+if (!apiEnabled)
+{
+    app.Logger.LogWarning("Notification API disabled: Jwt:SigningKey (JWT_SIGNING_KEY) is not set; alert consumers keep running");
+}
+
 app.UseEnviroWatchExceptionHandler();
+app.UseRouting();
+if (apiEnabled)
+{
+    app.UseAuthentication();
+    app.UseAuthorization();
+}
+
 app.MapEnviroWatchHealth();
 app.MapGet("/", () => Results.Ok(new { service = "notification", status = "alive" }));
 

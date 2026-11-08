@@ -53,6 +53,17 @@ public sealed class HostStartupTests
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/")).StatusCode);
     }
 
+    /// <summary>WebApplication tự chèn UseAuthentication: khóa rỗng + Bearer bất kỳ không được làm hỏng /health.</summary>
+    [Fact]
+    public async Task With_the_api_off_a_bearer_token_on_health_is_harmless()
+    {
+        using var factory = new NotificationApiFactory(_db.ConnectionString);
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Bearer not.a.token");
+
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health")).StatusCode);
+    }
+
     /// <summary>
     /// Ghi lại sự thật về WebApplicationFactory: khối bootstrap / seed sau <c>Build()</c> CÓ chạy trong test host — vì vậy factory bắt buộc trỏ vào
     /// database test (N17). Database riêng của ca này, để xóa bảng được mà không ảnh hưởng test khác.
