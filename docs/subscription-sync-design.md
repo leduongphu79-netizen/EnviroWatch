@@ -462,6 +462,7 @@ Biến môi trường mới: `IDENTITY_SUBSCRIPTION_SYNC_ENABLED` (`true`), `IDE
 - **Email trong `..._error`** tới khi được xóa (§6).
 - **Giả mạo trên bus** (§6): dev dùng `guest`, mọi service chung vhost.
 - **Khôi phục `identity_db` từ sao lưu** làm `version` thụt lùi (§5), cần thao tác tay.
+- **Log `ERR` của MassTransit khi publish bị trả lại:** mỗi lần thử lại, MassTransit tự ghi một dòng `S-FAULT` mức ERR kèm stack trace; tối đa khoảng một dòng mỗi lần thử (khoảng lùi tối đa 60 s), không có dữ liệu nhạy cảm (đếm ở 3a). Cam kết "tối đa một Warning mỗi phút" chỉ áp cho log của service. Chủ dự án đã chấp nhận.
 - **Một publisher:** nhiều instance chỉ gửi trùng (an toàn), không phân chia việc.
 - **Snapshot hỏng do dữ liệu DB của Identity** bị bỏ qua và kẹt ở trạng thái chờ; nếu số dòng đó ≥ `BatchSize` thì có thể chặn các user sau trong thứ tự `id`. Rất khó xảy ra vì DB có CHECK.
 - **Mục bị bỏ (vùng/mức/luật lạ) cần chạy CLI** sau khi triển khai bản vá.
