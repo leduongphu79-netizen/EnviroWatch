@@ -29,6 +29,13 @@ if (AdminCli.TryParse(args, out var adminCommand))
     return;
 }
 
+// --republish-subscriptions: cùng khuôn, chỉ ghi DB; publisher của service đang chạy lo phần gửi (docs/subscription-sync-design.md §5).
+if (SubscriptionSyncCli.TryParse(args, out var syncCommand))
+{
+    Environment.ExitCode = await SubscriptionSyncCli.RunAsync(syncCommand!, AdminCli.LoadConfiguration(), Console.Out, CancellationToken.None);
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 builder.UseEnviroWatchSerilog();
 
