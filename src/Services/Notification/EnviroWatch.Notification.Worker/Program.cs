@@ -26,6 +26,7 @@ builder.Services.AddOptions<NotificationOptions>()
     .Bind(builder.Configuration.GetSection(NotificationOptions.SectionName))
     .ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<NotificationOptions>, NotificationOptionsValidator>();
+builder.Services.AddSingleton<IValidateOptions<NotificationOptions>, RecipientOptionsValidator>();
 builder.Services.AddOptions<SmtpOptions>()
     .Bind(builder.Configuration.GetSection(SmtpOptions.SectionName))
     .ValidateOnStart();
@@ -67,6 +68,18 @@ builder.Services.AddMassTransit(x =>
 });
 
 var host = builder.Build();
+
+// Kiểm cấu hình trước mọi thứ khác: lỗi thành đúng MỘT dòng log nêu tên khóa + lý do rồi thoát mã 1, thay vì stack trace kép (cùng cách với Identity).
+try
+{
+    host.Services.GetRequiredService<IStartupValidator>().Validate();
+}
+catch (OptionsValidationException ex)
+{
+    host.Services.GetRequiredService<ILogger<Program>>().LogCritical("Startup refused, invalid configuration: {Reason}", string.Join(" | ", ex.Failures));
+    Environment.ExitCode = 1;
+    return;
+}
 
 using (var scope = host.Services.CreateScope())
 {

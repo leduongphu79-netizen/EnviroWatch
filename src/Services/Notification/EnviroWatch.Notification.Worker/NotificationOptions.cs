@@ -16,5 +16,7 @@ public sealed class NotificationOptions
 
     public SeedOptions Seed { get; set; } = new();
 
+    public RecipientOptions Recipients { get; set; } = new();
+
     public ClaimPolicy ToClaimPolicy() => new(Delivery.MaxAttempts, Delivery.MaxAge, Delivery.ClaimLease);
 }

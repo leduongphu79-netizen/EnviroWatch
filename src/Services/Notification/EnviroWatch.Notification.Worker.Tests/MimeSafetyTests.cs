@@ -14,6 +14,7 @@ public class MimeSafetyTests
 {
     private const string Injection = "Hello\r\nBcc: evil@attacker.test\r\nX-Injected: 1";
     private static readonly SmtpOptions Smtp = new();
+    private static readonly RecipientDomainPolicy AnyDomain = RecipientDomainPolicy.Parse(RecipientDomainPolicy.Wildcard);
 
     // ---------------- MimeKit một mình (không có sanitizer của service) ----------------
 
@@ -67,7 +68,8 @@ public class MimeSafetyTests
         var message = MimeMessageFactory.Create(
             new OutgoingEmail(deliveryId, "alice@envirowatch.local", "Alice\r\nBcc: evil@attacker.test",
                 email.Subject, email.TextBody, email.HtmlBody, notice.Tag),
-            Smtp);
+            Smtp,
+            AnyDomain);
         var (raw, parsed) = RoundTrip(message);
 
         AssertNoInjectedHeader(raw, parsed);
@@ -107,7 +109,7 @@ public class MimeSafetyTests
     {
         var email = new OutgoingEmail(Guid.NewGuid(), to, "x", "s", "t", "<p>h</p>", "tag");
 
-        Assert.Throws<PermanentEmailException>(() => MimeMessageFactory.Create(email, Smtp));
+        Assert.Throws<PermanentEmailException>(() => MimeMessageFactory.Create(email, Smtp, AnyDomain));
     }
 
     // ---------------- helpers ----------------

@@ -12,15 +12,17 @@ namespace EnviroWatch.Notification.Worker.Email;
 public sealed class SmtpEmailSender : IEmailSender
 {
     private readonly SmtpOptions _options;
+    private readonly RecipientDomainPolicy _recipients;
 
-    public SmtpEmailSender(IOptions<SmtpOptions> options)
+    public SmtpEmailSender(IOptions<SmtpOptions> options, IOptions<NotificationOptions> notification)
     {
         _options = options.Value;
+        _recipients = RecipientDomainPolicy.Parse(notification.Value.Recipients.AllowedDomains);
     }
 
     public async Task SendAsync(OutgoingEmail email, CancellationToken ct)
     {
-        var message = MimeMessageFactory.Create(email, _options);
+        var message = MimeMessageFactory.Create(email, _options, _recipients);
 
         try
         {

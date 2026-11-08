@@ -12,8 +12,8 @@ public static class MimeMessageFactory
     public const string AlertHeader = "X-EnviroWatch-Alert";
     public const string MessageIdDomain = "envirowatch.local";
 
-    /// <exception cref="PermanentEmailException">Địa chỉ người nhận không hợp lệ (gửi lại cũng vô ích).</exception>
-    public static MimeMessage Create(OutgoingEmail email, SmtpOptions smtp)
+    /// <exception cref="PermanentEmailException">Địa chỉ không hợp lệ hoặc domain không được phép (gửi lại cũng vô ích).</exception>
+    public static MimeMessage Create(OutgoingEmail email, SmtpOptions smtp, RecipientDomainPolicy recipients)
     {
         // MimeKit ≤ 4.15.0 (GHSA-g7hc-96xr-gvvx) chấp nhận CR/LF trong quoted local-part ("a\r\nRCPT TO:<x>"@d)
         // và SmtpClient ghi nguyên vào lệnh RCPT TO → chèn lệnh SMTP. Chặn ở đây bất kể địa chỉ đến từ seed hay
@@ -21,6 +21,12 @@ public static class MimeMessageFactory
         if (!NotificationOptionsValidator.IsValidEmail(email.To))
         {
             throw new PermanentEmailException("invalid recipient address");
+        }
+
+        // Đặt ở đây chứ không ở lúc chọn người nhận: consumer và sweeper đều đi qua cửa này, nên mail đã lên lịch từ trước cũng bị chặn.
+        if (!recipients.IsAllowed(email.To))
+        {
+            throw new PermanentEmailException("recipient domain not allowed");
         }
 
         var message = new MimeMessage();
