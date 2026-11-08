@@ -62,6 +62,9 @@ services:
       Jwt__Audience: ${JWT_AUDIENCE:-envirowatch-clients}
       # Khoa noi bo cho endpoint introspect API key (chi Gateway goi). Rong -> endpoint khong ton tai (Tang 2 tat).
       Identity__Internal__ApiKey: ${INTERNAL_API_KEY:-}
+      # Dong bo subscription sang Notification (docs/subscription-sync-design.md).
+      Identity__SubscriptionSync__Enabled: ${IDENTITY_SUBSCRIPTION_SYNC_ENABLED:-true}
+      Identity__SubscriptionSync__PollInterval: ${IDENTITY_SUBSCRIPTION_SYNC_INTERVAL:-00:00:05}
       RabbitMq__Host: rabbitmq
       RabbitMq__Username: ${RABBITMQ_USER:-guest}
       RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
@@ -140,7 +143,9 @@ services:
       Smtp__Port: 1025
       Notification__EmailCooldown: ${NOTIFICATION_EMAIL_COOLDOWN:-01:00:00}
       Notification__RetrySweep__Interval: ${NOTIFICATION_RETRY_SWEEP_INTERVAL:-00:05:00}
-      Notification__Seed__Enabled: ${NOTIFICATION_SEED_ENABLED:-true}
+      Notification__Seed__Enabled: ${NOTIFICATION_SEED_ENABLED:-false}
+      # "*" chi hop le khi Smtp__Host la mailhog / localhost; SMTP that phai liet ke domain, neu khong service tu choi khoi dong.
+      Notification__Recipients__AllowedDomains: ${NOTIFICATION_ALLOWED_EMAIL_DOMAINS:-*}
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
