@@ -1,6 +1,6 @@
 # Notification API (thông báo in-app, chỉ-đọc) — Thiết kế
 
-> **Trạng thái: thiết kế ĐÃ DUYỆT (§12); Bước 2 đã duyệt (§13); Bước 3a đã duyệt (§14); Bước 3b xong (§15), chờ duyệt trước Bước 3c.** Chỗ nào §12–§15 khác thân tài liệu thì §12–§15 thắng.
+> **Trạng thái: thiết kế ĐÃ DUYỆT (§12); Bước 2 đã duyệt (§13); Bước 3a, 3b đã duyệt (§14, §15); Bước 3c xong (§16), chờ duyệt.** Chỗ nào §12–§16 khác thân tài liệu thì §12–§16 thắng.
 > Khuôn mẫu: `docs/gateway-design.md` (§1 bảng route, §2 JWT, §3 `token_version`, §4 rate limit, §6 header), `docs/identity-api-design.md` (§6 JWT),
 > `docs/environmental-api-design.md` (khuôn 4 tầng, ProblemDetails), `docs/notification-service-design.md` (§4.1 bảng `notifications`).
 > Quy tắc làm việc: `docs/prompts/identity-api-phase1.md` (13 quy tắc) + an toàn Docker (không `down -v`, không prune, không recreate `postgres`, không
@@ -711,3 +711,144 @@ Cấu hình tạm đã về mặc định: Gateway `Account=120`, `Flood=1500`; 
 4. **`NOTIFICATION_ALLOWED_EMAIL_DOMAINS` không cần đổi:** container đang có `*`, nên `notification-worker` không phải tạo lại.
 5. **Bước 9 và 10 chạy chồng lên nhau** để không chờ thêm 15 phút; khác `sub` (A / C) nên không ảnh hưởng phân vùng, và không request nào lỗi do việc này.
 6. Luồng token thật qua Gateway có độ phân giải đo khoảng 2 s; **thời gian 404 (id lạ vs id người khác) chưa đo**, để 3c cùng phép đo độ trễ.
+
+## 16. Kết quả Bước 3c (kịch bản đầy đủ và số đo, 2026-11-08)
+
+### 16.1 Trạng thái và baseline
+
+Đầu bước: chạy `postgres`, `rabbitmq`, `notification-worker`, `gateway`, `identity-api`, `mailhog`; dừng `environmental-api`, `ingestion-worker`, `alert-worker`. Baseline: 17 bảng như §15.1 (`identity_db` 0 dòng; `notifications`, `notification_deliveries`, `subscription_sync_state` 0; `subscriptions` 3), queue tất cả 0 và `notification-alerts_error` 1, MailHog 0 mail, ổ C 6,43 GB.
+
+### 16.2 Kịch bản người dùng thật qua Gateway (hạn mức mặc định)
+
+| Bước | Kết quả |
+|---|---|
+| Đăng ký → đăng nhập → đăng ký Hà Nội | Vào `notification_db` sau 3,87 s |
+| `alert` + `composite` | 2 thông báo, 2 mail (`sent`) |
+| Đợt mới cùng luật trong cooldown | Delivery `suppressed`, **không thêm mail**, thông báo in-app **vẫn hiện** (3 dòng) |
+| Đọc một → đếm → đọc tất cả | Chưa đọc 3 → 2 → 0; `read-all` trả `{"marked":2}` |
+| Publish lại ×3 cùng nội dung, cả hai loại | Không thêm dòng, không thêm mail, `read_at` không đổi (md5); queue về 0, `_error` vẫn 1 |
+
+### 16.3 Độ trễ qua Gateway
+
+Đồng hồ: `perf_counter` (QueryPerformanceCounter), độ phân giải 100 ns. Client và container cùng một máy Windows qua cổng Docker Desktop, kết nối keep-alive, 30 yêu cầu làm nóng không tính; dữ liệu 60 dòng cho người đo. Một lượt, một máy: để thấy bậc độ lớn, không phải cam kết.
+
+| Endpoint | n | Trung vị (ms) | p95 (ms) | max (ms) |
+|---|---|---|---|---|
+| List trang đầu | 150 | 3,05 | 4,36 | 59,37 |
+| List có cursor | 150 | 2,83 | 3,73 | 4,75 |
+| `unread-count` | 150 | 2,01 | 2,78 | 7,26 |
+| N3 đọc lần đầu | 150 | 3,97 | 4,72 | 5,46 |
+| N3 đã đọc (idempotent) | 150 | 3,82 | 4,64 | 5,13 |
+| **N4 đánh dấu 60 dòng, header + body một lần ghi TCP** | 120 | **7,06** | 9,16 | 10,49 |
+| N4 đánh dấu 60 dòng, header + body hai lần ghi TCP | 120 | 51,43 | 56,68 | 59,43 |
+
+`max` 59,37 ms của list trang đầu là một lần duy nhất; không điều tra thêm.
+
+**Trái dự đoán, N4:** lần đo đầu cho 51,66 ms (trung vị, n = 150). Giả thuyết "dòng chết do phép đặt lại `read_at` giữa các mẫu" là **sai**: sau `VACUUM` trước mỗi mẫu vẫn 48,63 ms, và khi mỗi mẫu chỉ đánh dấu ít dòng, không đặt lại, vẫn 48,00 ms. Tách theo cách ghi thì rõ: `http.client` của Python gửi header và body thành hai lần ghi; socket tự viết gửi một lần ghi còn 7 ms. Gọi thẳng 5003 cho cùng kiểu chênh lệch (6,15 ms / 52,00 ms), nên độ trễ khoảng 45 ms **không nằm ở Gateway**. N3 không có body nên không bị. Nguyên nhân cụ thể nằm ở đường TCP cục bộ qua Docker Desktop hay ACK trễ **chưa xác định**. Cách trình duyệt thật ghi POST có body, và môi trường có TLS, **chưa kiểm**.
+
+### 16.4 Thời gian 404: id lạ và id của người khác (250 mẫu mỗi nhóm, xen kẽ, đảo thứ tự mỗi vòng)
+
+| Đường | Nhóm | Trung vị (ms) | p95 (ms) | max (ms) |
+|---|---|---|---|---|
+| Gateway | id lạ | 1,59 | 2,05 | 2,88 |
+| Gateway | id người khác | 1,60 | 2,17 | 3,66 |
+| Trực tiếp 5003 | id lạ | 0,97 | 1,23 | 2,01 |
+| Trực tiếp 5003 | id người khác | 0,98 | 1,13 | 1,69 |
+
+Chênh lệch trung vị (người khác − lạ): **+0,015 ms** qua Gateway (bootstrap 95 %: −0,011 đến +0,046), **+0,008 ms** trực tiếp (−0,001 đến +0,015). Chênh p95: +0,118 ms và −0,102 ms (trái dấu).
+
+**Kết luận được phép:** trong phép đo này, khoảng tin cậy của chênh lệch trung vị chứa 0 và độ lớn dưới 0,05 ms; **không** phát hiện chênh lệch. Điều đó **không** chứng minh là không phân biệt được: đây là một máy, localhost, bảng 183 dòng. Trên bảng nhỏ này, cả hai trường hợp đi cùng một đường (`ix_notifications_user_created`, `user_id` trong `Index Cond`, 5 buffer). Trên bảng 200 000 dòng, planner chọn `notifications_pkey` + `Filter: user_id` (§16.6), tức id của người khác sẽ đọc thêm dòng heap, còn id lạ thì không: **chưa đo thời gian ở quy mô đó**. Id là Guid ngẫu nhiên nên việc dò chỉ có ý nghĩa khi đã biết id.
+
+### 16.5 Ngân sách rate limit cho thăm dò huy hiệu (câu 10)
+
+Tính từ số đo: một tab thăm dò `unread-count` mỗi 30 s dùng **2 yêu cầu / phút = 1,7 % của 120**; thời gian phục vụ mỗi lần khoảng 2 ms, không đáng kể. Toàn bộ kịch bản §16.2 chỉ tốn 7 yêu cầu `account`.
+
+Ngân sách `account` dùng chung với `/api/identity/me*` của cùng người dùng và tính theo `sub`, không theo IP. Giả định thao tác thường 10 yêu cầu / phút (đặt rộng): **(120 − 10) / 2 = 55 tab** thì chạm trần. Kiểm chứng ở hạn mức mặc định: 120 yêu cầu dàn đều trong 49,6 s (tương đương 58 tab × 2 + 4 thao tác): đều 200; yêu cầu thứ 121 trong cùng cửa sổ: 429.
+
+**Kết luận:** chưa cần policy riêng (giữ mặc định câu 10). **Khuyến nghị cho Vue:**
+- Thăm dò **60 s** (không dưới 30 s); tải lại khi tab được focus thay vì thăm dò dày.
+- Tab ẩn (`document.hidden`) thì **dừng** thăm dò; một tab đại diện qua `BroadcastChannel` nếu cần.
+- 429: đọc `Retry-After` (hiện 60 s) và **không gọi lại trước đó**; không thử lại dồn dập.
+- 401: làm mới token một lần (single-flight, đã có trong thiết kế Identity), không thăm dò với token hết hạn.
+
+### 16.6 EXPLAIN
+
+**`notification_db`, dữ liệu của bước này (183 dòng).** Dự kiến bảng nhỏ có thể cho Seq Scan; thực tế **không có Seq Scan** ở truy vấn nào (`EXPLAIN (ANALYZE, BUFFERS)`, không ép planner).
+
+| Truy vấn | Kế hoạch | Thực thi (ms) |
+|---|---|---|
+| List trang đầu | `Index Scan ix_notifications_user_created` | 0,126 |
+| List có cursor | Cùng index, `ROW(...) <` trong `Index Cond` | 0,161 |
+| List chưa đọc | `Index Scan ix_notifications_user_unread_keyset` | 0,121 |
+| `unread-count` | `Index Only Scan` index chưa đọc, `Heap Fetches: 0` | 0,091 |
+| N3 | `Index Scan notifications_pkey` + `Filter: user_id` | 0,398 |
+| N4 (40 dòng) | Neo qua PK; `Bitmap Heap Scan` trên index chưa đọc (khác `Index Scan` ở 200 000 dòng) | 1,239 |
+
+**Khác với 200 000 dòng và hợp lý:** N4 ở đây dùng `Bitmap Heap Scan` vì chọn nhiều dòng của bảng rất nhỏ. Với id không thuộc người gọi, planner lại đi `ix_notifications_user_created` thay vì PK (§16.4), do thống kê bảng nhỏ.
+
+**Bảng 200 000 dòng, lặp lại trên database riêng, so với Bước 2 (§13.3):** kế hoạch **giống hệt**, không Seq Scan, không Sort.
+
+| Truy vấn | Bước 2 (ms) | Bước 3c (ms) |
+|---|---|---|
+| List trang đầu | 0,14 | 0,126 |
+| List sâu 90 000 dòng | 0,20 | 0,341 |
+| List chưa đọc | 0,12 | 0,162 |
+| List chưa đọc sâu 25 000 | 0,19 | 0,198 |
+| `unread-count` người nặng (dừng ở 1001) | 0,27 | 0,258 |
+| `unread-count` người thường | 0,08 | 0,064 |
+| N3 | 0,52 | 0,607 |
+| N4 (1000 dòng) | 28,1 | 28,6 |
+
+Thay đổi nhỏ là dao động của một lần đo. Kích thước không đổi: 248 MB, 1,3 KB / dòng.
+
+### 16.7 Đối chiếu `read_at`
+
+Đi hết danh sách qua API của cả 3 người dùng có dữ liệu: **183 / 183 dòng** (toàn bộ bảng), id và `readAt` khớp đến micro giây với `notifications.read_at` trong DB; dòng đã đọc và chưa đọc đều đúng.
+
+### 16.8 Rò rỉ log (đếm BÊN TRONG container, chỉ in số; 34 chuỗi token / mật khẩu / cursor)
+
+| Container | Lúc đếm | Dòng log | Khóa JWT | Khóa nội bộ | Token / mật khẩu / cursor | Email |
+|---|---|---|---|---|---|---|
+| `gateway` (từ 3b, mặc định) | Trước khi tạo lại | 617 | 0 | 0 | 0 | 0 |
+| `gateway` (nới hạn mức) | Trước khi tạo lại | 1945 | 0 | 0 | 0 | 0 |
+| `gateway` (mặc định) | Cuối bước | 131 | 0 | 0 | 0 | 0 |
+| `notification-worker` | Cuối bước | 139 | 0 | 0 (grep trong Gateway) | 0 | 0 |
+| `identity-api` | Cuối bước | 575 | 0 | 0 | 0 | 0 |
+
+**Đối chứng dương trên cả ba:** chuỗi chứa đúng giá trị khóa đếm ra 1; chuỗi chứa một token đếm ra 1; regex email 1 với địa chỉ thật, 0 với `a***@`. Trên log thật: `aqi-unhealthy` 75 dòng ở worker, `user:<sub>` 121 dòng ở Gateway, `Now listening` 5 dòng ở Identity. `ERR` + `FTL`: worker 0, Gateway 0. Identity có 5 dòng `S-FAULT` lúc 11:10, **trước khi bước này chạy** (giới hạn đã biết: publish bị trả lại khi chưa có queue).
+
+### 16.9 Dọn và trạng thái cuối
+
+In số dòng trước khi xóa, không `TRUNCATE`:
+
+| Nơi | Đã xóa |
+|---|---|
+| `identity_db` | `users` 4 (kéo theo `subscriptions` 3, `refresh_tokens` 13), `api_keys` 0, `login_throttle` 0 |
+| `notification_db` | `notifications` 183, `notification_deliveries` 183 (cascade), `subscriptions` 3, `subscription_sync_state` 4 |
+| MailHog | 4 mail, **theo ID**, còn 0 |
+
+**Bốn database giống baseline** (17 bảng, số dòng + md5), queue giống baseline, `notification-alerts_error` vẫn 1, 0 database `%_test_%`, vhost chỉ có `/`. Cấu hình tạm về mặc định (`Account=120`, `Flood=1500`, Identity không có `Jwt__AccessTokenLifetime`). Ổ C: 6,43 GB trước và sau; `docker system df`: Volumes 437,7 MB (đầu 3a: 292,2 MB). Không prune.
+
+**Đã dừng để trở về trạng thái ban đầu:** `gateway`, `notification-worker`, `identity-api`, `mailhog`, `rabbitmq`. **Hiện chỉ còn `postgres` chạy.**
+
+### 16.10 Điểm trái dự đoán khác
+
+1. **Mã thoát 137 khi dừng đồng loạt:** dừng cùng lúc 5 container, `notification-worker` và `identity-api` thoát **137** (bị giết sau 10 s), vì RabbitMQ dừng cùng lúc làm bus không dừng gọn được. Kiểm riêng với broker còn sống: **0,5 s, mã 0** ở cả hai, và Identity không đổi code, nên không phải do đổi host. Khi vận hành: dừng service trước broker.
+2. **Bảng nhỏ vẫn dùng index** (§16.6), khác dự kiến có thể Seq Scan.
+3. **N4** (§16.3): 51 ms ban đầu là hiệu ứng đường TCP cục bộ, không phải chi phí SQL.
+
+### 16.11 Giới hạn còn lại
+
+- **`token_version`:** token đã thu hồi đọc / đánh dấu đã đọc thông báo của chính chủ tối đa 15 phút 30 giây (đo: +931,6 s, §15.3). Hướng thu hẹp phần vô hiệu hóa: phương án D ở §4.5.
+- **Thời gian 404 ở bảng lớn chưa đo** (§16.4); kết quả hiện tại chỉ áp cho localhost, bảng nhỏ.
+- **Độ trễ POST có body** phụ thuộc đường TCP (§16.3); chưa rõ nguyên nhân, chưa kiểm với trình duyệt hay TLS.
+- **Đi vòng Gateway ở dev:** 5003 không có rate limit, CORS, allowlist; JWT vẫn kiểm. Production chỉ publish cổng Gateway.
+- **HS256 khóa chung:** Notification giữ khóa có thể phát hành token. Hướng nâng cấp RS256.
+- **Retention chưa có code** (§3.3): khoảng 12 MB / ngày ở quy mô giả định; `notification_deliveries.recipient` vẫn giữ email.
+- **Con trỏ không ký** (chỉ mang vị trí, không lộ dữ liệu người khác).
+- **Không có push:** Vue phải thăm dò (§16.5).
+- **`created_at` là thời điểm đến:** đồng hồ nhảy lùi có thể xếp sai vị trí một dòng; chấp nhận.
+- **`/health` không phản ánh DB / bus** (như Identity).
+- **Vue chưa tồn tại:** hình dạng phản hồi, CORS `POST` chưa được kiểm bằng client thật.
+- **Đo trên một máy dev, một lượt:** số độ trễ để so bậc độ lớn, không phải cam kết.
+- **`CLAUDE.md` chưa cập nhật** ở bước này (đổi quyết định kiến trúc số 2 cho Notification, port map, số test, mục mới) — chờ chỉ đạo.
