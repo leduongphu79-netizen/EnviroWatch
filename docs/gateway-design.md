@@ -489,6 +489,9 @@ Compose cần thêm vào service `gateway` các biến `Jwt__SigningKey: ${JWT_S
 - Gateway → Identity (introspect) là **ngoại lệ có chủ đích** cho nguyên tắc "service không gọi HTTP lẫn nhau" (Identity §2.2 (i), đã duyệt).
 - Kẻ tấn công nhiều IP thật (botnet) vẫn vượt được L1 / L3 theo IP; L2 + giới hạn đồng thời introspect chỉ bảo vệ Identity, không bảo vệ băng thông.
 - Thống kê sử dụng API key (`last_used_at`) **không** cập nhật (Identity §2.3 Tầng 3).
+- **Thân chunked quá lớn** (không Content-Length) có thể để lại MỘT dòng `ERR ... Unexpected end of request content` vô hại ở service đích: YARP đã bắt đầu
+  chuyển tiếp khi Kestrel cắt ở giới hạn; client vẫn nhận 413 của Gateway (Bước 3a §18 (e)). L1 (flood theo IP) giới hạn mức ồn. **Quyết định sau 3a:**
+  KHÔNG đệm trước thân request — không thêm đường code mới cho lợi ích chỉ là bớt một dòng log.
 
 **Chưa kiểm chứng (sẽ kiểm ở Bước 2 / 3, báo lại):**
 - Chế độ mặc định `X-Forwarded-*` của YARP 2.3 có ghi đè (`Set`) giá trị client hay nối thêm.
@@ -662,3 +665,42 @@ Hạn mức: **mặc định** (3a không chạm ngưỡng nào; chế độ nâ
   `nobody@test.invalid` từ ca đối chứng chunked). `DELETE` có điều kiện trong một transaction (bảng con `ON DELETE CASCADE`) → 0. Đếm 4 database trước /
   sau **giống hệt**. Dừng gateway / identity / environmental / rabbitmq (rabbitmq vốn đang dừng); postgres giữ nguyên. Queue `notification-alerts_error`
   vẫn có 1 message cũ có từ trước (không đụng). `.tmp/` đã xóa.
+
+## 19. Kết quả Bước 3b (container thật, 2026-11-08)
+
+Ổ C: 7,5 GB trước → 7,6 GB sau (không build; image từ 3a đã gồm `fcb5ed8`). `git diff --stat c53a4b4..HEAD` trên BuildingBlocks, Alert, Ingestion,
+Notification: **rỗng**. Postgres giữ nguyên (cùng container ID). Mọi biến môi trường đặt chỉ trong lệnh; `.env` không sửa, không đọc.
+**Hai chế độ hạn mức:** (a) (b) (c) (e) (f) chạy với hạn mức NÂNG CAO (`GATEWAY_RATE_*` đặt trong lệnh `up` của gateway: flood 1 000 000, còn lại
+100 000); (d) (g) (h) với hạn mức MẶC ĐỊNH (gateway tạo lại không có biến shell; trong container: Flood 1500, AuthStrict 20, DataAnonymous 240).
+
+- **(a) Luồng chức năng:** đăng ký 2 tài khoản → `--grant-admin` (CLI) → đăng nhập → `me` 200 → subscription PUT 201 / GET 200 → user tạo API key 403 →
+  admin đặt `developer` qua API 200 → access token cũ trên `/me` 401 (Identity, `token_version`) → **refresh 200 và token mới mang `role=developer`** →
+  tạo key 201 → E1–E6 bằng key: 6 × 200; log Identity: **1** lần introspect cho key đó; log Gateway: 6 dòng `apikey:ewk_<keyId>` (phân vùng theo keyId).
+  *Lệch tài liệu (không sửa, ngoài phạm vi):* design Identity §6.4 ghi "đổi vai trò → thu hồi mọi họ refresh token", nhưng code (`AdminService.SetRoleAsync`)
+  chỉ tăng `token_version`; chỉ vô hiệu hóa mới thu hồi refresh token. Hành vi thực tế: refresh sau đổi vai trò cấp token mang vai trò mới.
+- **(b) API key:** key mới dùng lần đầu rồi thu hồi ngay: 200 lần cuối **+59,4 s**, 401 lần đầu **+60,5 s**. 4 key sai định dạng → 401
+  `invalid-api-key`, **0** introspect. Key không tồn tại: 401, gọi lại trong 10 s → vẫn **1** introspect. Bearer + key → 400 `ambiguous-credentials`.
+  Key tới `/me`, `/alert-rules` → 401 `credential-not-accepted`, 0 introspect. **100 request song song cùng key mới → 100 × 200, đúng 1 introspect.**
+- **(c) Hạn token qua Gateway** (Identity chạy `docker compose run --use-aliases -e Jwt__AccessTokenLifetime=00:01:00`): E-route 200 lần cuối **+88,7 s**,
+  401 (câu chữ của Gateway) lần đầu **+89,2 s** tính từ lúc client nhận phản hồi login (≈ 60 s + skew 30 s). Token thu hồi vì đổi vai trò khi còn hạn:
+  E-route **200** (đúng §3), `/me` **401 từ Identity**.
+- **(d) 429 mặc định:** auth-strict 20 × 200 rồi lần **21 → 429**; data ẩn danh 240 × 200 rồi lần **241 → 429**; cả hai `Retry-After: 10`, ProblemDetails
+  `too-many-requests`, ACAO cho origin dev. Đặt lại: 200 trở lại lúc **+61,0 s** sau khi burst bắt đầu. **Phát hiện:** `Retry-After` = một đoạn của cửa sổ
+  trượt (10 s) — **thấp hơn thực tế** khi burst dồn trong một đoạn (permit chỉ trở lại sau ~60 s); client làm đúng theo header sẽ còn nhận 429 vài lần.
+  `SlidingWindowRateLimiter` không cho biết thời điểm chính xác. Chờ quyết (giữ / dùng cả cửa sổ làm giá trị bảo thủ).
+- **(e) Fail-closed** (dừng identity-api): key MỚI → **503 + `Retry-After: 5`**; key ĐÃ cache → 200 tới **+59,9 s**, 503 lúc +62,9 s (không kéo dài TTL;
+  khoảng cách gồm 1 s nghỉ + timeout introspect); JWT tới E-route 200, ẩn danh 200; JWT tới `/me` → **502 `upstream-unavailable`**, thân không có tên
+  host / cổng / IP / exception. Bật lại Identity: key mới 200.
+- **(f) Gọi thẳng 5001:** không khóa nội bộ → 401; khóa sai (ngẫu nhiên) → 401. Qua 5000 (`/api/identity/internal/...`, `/internal/...`) → 404.
+- **(g) Bộ nhớ Gateway** (một IP, nên chỉ có vài phân vùng): trước tải VmRSS 100,4 MiB / `docker stats` 33,5 MiB; sau 2000 request trong 2,1 s
+  (385 × 200, 146 × 401, 146 × 404, 1323 × 429 gồm cả flood) VmRSS 142,8 MiB (đỉnh) / 73,7 MiB; sau ~34 s nghỉ 144,1 MiB / 74,9 MiB. Phần tăng chủ yếu là
+  khởi động JIT / pool, **không** đo được bộ nhớ theo số phân vùng (cần nhiều IP thật — chưa kiểm chứng). Thân 429 của auth-strict, data và flood **giống
+  hệt nhau** (hash `9953b20a7d00`).
+- **(h) Rò rỉ log** (gateway + identity, gồm log đã lưu của container token 1 phút): access / refresh token, 3 API key đầy đủ + secret, mật khẩu thử,
+  2 email đầy đủ, query đánh dấu, `eyJ`, `Bearer ` → **0**. Khóa JWT + `INTERNAL_API_KEY` thật đếm TRONG container → **0** (cả log đã lưu). Đối chứng:
+  request id → 1; email đã che → 6; `ASPNETCORE_URLS` trong container → 1 / 4 / 1. **Lỗ hổng của phép đếm:** gateway của giai đoạn A–E bị tạo lại
+  (`--force-recreate` để về hạn mức mặc định) nên log của nó mất trước khi đếm; đã bù bằng một lượt API key trên gateway hiện tại (tạo key, 3 E-route,
+  Bearer + key, key tới `/me`, key lạ, thu hồi) → 0 rò rỉ, đối chứng prefix key 3 (gateway) / 2 (identity).
+- **(i) Dọn:** trước xóa: 2 user `@test.invalid` (= toàn bộ user), 1 subscription, 30 refresh token, 6 API key, 0 throttle. `DELETE` có điều kiện trong một
+  transaction (bảng con cascade) → 0. 4 database trước / sau **giống hệt**. Dừng gateway / identity / environmental / rabbitmq; postgres giữ nguyên;
+  queue như trước (chỉ `notification-alerts_error` = 1 message cũ). `.tmp/` đã xóa.
