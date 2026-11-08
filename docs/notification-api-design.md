@@ -1,6 +1,6 @@
 # Notification API (thông báo in-app, chỉ-đọc) — Thiết kế
 
-> **Trạng thái: thiết kế ĐÃ DUYỆT (§12); Bước 2 xong (§13), chờ duyệt trước Bước 3a.** Chỗ nào §12 / §13 khác thân tài liệu thì §12 / §13 thắng.
+> **Trạng thái: thiết kế ĐÃ DUYỆT (§12); Bước 2 đã duyệt (§13); Bước 3a xong (§14), chờ duyệt trước Bước 3b.** Chỗ nào §12–§14 khác thân tài liệu thì §12–§14 thắng.
 > Khuôn mẫu: `docs/gateway-design.md` (§1 bảng route, §2 JWT, §3 `token_version`, §4 rate limit, §6 header), `docs/identity-api-design.md` (§6 JWT),
 > `docs/environmental-api-design.md` (khuôn 4 tầng, ProblemDetails), `docs/notification-service-design.md` (§4.1 bảng `notifications`).
 > Quy tắc làm việc: `docs/prompts/identity-api-phase1.md` (13 quy tắc) + an toàn Docker (không `down -v`, không prune, không recreate `postgres`, không
@@ -558,3 +558,76 @@ Thời gian là một lần đo cục bộ, cache đã ấm một phần: dùng 
 **Ghi nhận thêm:** gọi thẳng cổng 5003 (không qua Gateway), đường lạ dưới `/api/v1` và method sai nhận 404 / 405 rỗng của framework, không phải ProblemDetails; qua Gateway các ca này là 404 allowlist. Sau khi từ chối thân quá lớn, Kestrel đóng kết nối, nên client phải mở kết nối mới cho request sau.
 
 **Hạ tầng dùng trong Bước 2:** `postgres` đang chạy sẵn; khởi động lại container `rabbitmq` đã dừng để chạy test vhost riêng, và dừng lại sau khi xong. Không build image, không chạy container dịch vụ, không đụng `.env`.
+
+## 14. Kết quả Bước 3a (container thật, 2026-11-08)
+
+Chỉ build + `up -d --no-deps` `notification-worker` và `gateway`. `postgres` **không** bị recreate (`Up 25 hours` trước và sau). `rabbitmq` khởi động bằng `docker start` (container đã có). Identity, Environmental, Alert, Ingestion, MailHog vẫn dừng.
+
+### 14.1 Baseline trước khi làm
+
+| Hạng mục | Giá trị |
+|---|---|
+| Container | Chạy: `postgres`. Dừng: `gateway`, `notification-worker`, `identity-api`, `environmental-api`, `ingestion-worker`, `alert-worker`, `rabbitmq`, `mailhog` |
+| `identity_db` | 6 bảng, đều 0 dòng |
+| `environmental_db` | `readings` 3276 dòng; `SchemaMarkers` 0 |
+| `alert_db` | `active_alerts` 3, `alert_events` 3, `region_readings` 364; `SchemaMarkers` 0 |
+| `notification_db` | `subscriptions` 3 (seed, đã tắt); `notifications`, `notification_deliveries`, `subscription_sync_state`, `SchemaMarkers` 0 |
+| Queue trên `/` | `notification-alerts` 0, `notification-user-subscriptions` 0, `alert-measurement-recorded` 0, `environmental-measurement-recorded` 0, `notification-alerts_error` **1** (message cũ, không đụng) |
+| Index `notifications` | `ix_notifications_subscription_rule`, `ix_notifications_user_unread`, `notifications_pkey`, `ux_notifications_alert_user` |
+| `docker system df` trước build | Images 1,944 GB; Containers 110,6 kB; Volumes 292,2 MB; Build Cache 6,012 GB (có thể thu hồi 5,337 GB) |
+
+Số test (chạy lại toàn solution, tất cả xanh): Notification **474**, Gateway **321**, IntegrationTests **190**, Identity **389**, Environmental **226**, Alert **68**, Ingestion **106**.
+
+`dotnet list package --vulnerable --include-transitive`: 15 project; 14 sạch; `EnviroWatch.IntegrationTests` còn `SSH.NET` 2023.0.0 mức High (GHSA-q939-rpr3-3284, qua Testcontainers, TODO đã biết trong `CLAUDE.md`, chỉ ở project test).
+
+### 14.2 Khởi động, bootstrapper, queue
+
+| Kiểm | Kết quả |
+|---|---|
+| Bootstrapper trên `notification_db` có bảng Phase 1 | `ix_notifications_user_created`, `ix_notifications_user_unread_keyset` **có**; `ix_notifications_user_unread` **đã bỏ** |
+| Sau `up`, restart 1, restart 2 | Mỗi lần: `running`, `RestartCount=0`, `FTL=0`, `ERR=0`, index giữ nguyên, 1 consumer mỗi queue, `Bus started` tăng 1 → 2 → 3 |
+| Queue trên vhost `/` (`RabbitMq:VirtualHost` không đặt) | `notification-alerts` ← `AlertTriggered`, `CompositeAlertTriggered`; `notification-user-subscriptions` ← `UserSubscriptionsSnapshot`; consumer đúng 2 queue này |
+| `/health` | 200 ở 5003, 200 ở Gateway 5000 |
+| `JWT_SIGNING_KEY` | **set** ở cả hai container (kiểm từ biến môi trường trong container, không đọc `.env`); `INTERNAL_API_KEY` **set** ở Gateway |
+| API không token | 401 ở 5003 và qua Gateway; `/api/notifications/health` qua Gateway → 404 allowlist (đúng quyết định không mở health service) |
+
+Log có 2 loại Warning mới, vô hại: `Storing keys in a directory '/root/.aspnet/DataProtection-Keys'` + `No XML encryptor configured` (ASP.NET Data Protection được đăng ký cùng xác thực; service không dùng cookie hay dữ liệu bảo vệ), và `Overriding HTTP_PORTS` (do `ASPNETCORE_URLS`, như các service khác).
+
+### 14.3 Khóa xấu / rỗng (container tạm, DB `notification_test_<guid>` + vhost `envirowatch-test-<guid>` riêng)
+
+| Ca | Mã thoát | Dòng FTL | Giá trị khóa trong log | Stack trace |
+|---|---|---|---|---|
+| Placeholder `.env.example` | 1 | 1 | 0 | 0 |
+| Placeholder cũ | 1 | 1 | 0 | 0 |
+| 16 byte | 1 | 1 | 0 | 0 |
+| Không phải base64 | 1 | 1 | 0 | 0 |
+| Ít giá trị byte khác nhau | 1 | 1 | 0 | 0 |
+
+FTL nêu đúng tên khóa + lý do. Năm ca từ chối trước khi chạm DB và broker (DB test 0 bảng, vhost test 0 queue sau cả năm ca).
+
+**Khóa rỗng:** `/health` 200; `GET notifications`, `GET unread-count`, `POST read-all` → **404**; `/health` kèm Bearer rác → 200; `notification-alerts` và `notification-user-subscriptions` có **1 consumer trên vhost test**; đúng **1** Warning "Notification API disabled", `FTL=0`, `ERR=0`; bảng `notifications` được tạo trên DB test. Consumer trên `/` không đổi.
+
+### 14.4 Rò rỉ log (đếm BÊN TRONG container, chỉ in số)
+
+| Nơi chạy | Luồng | Khóa JWT | `INTERNAL_API_KEY` | Token | Cursor | Email | Khác |
+|---|---|---|---|---|---|---|---|
+| Container tạm, mức log thật, khóa sinh tại chỗ | Token đúng 200, giả 401, hết hạn 401; 9 luồng gồm cursor / email trong query và thân | 0 | — | 0 (đúng, giả, hết hạn) | 0 | 0 | |
+| `notification-worker` thật (token giả, trực tiếp 5003) | 50 dòng log | 0 | 0 (grep trong Gateway) | 0 | 0 | 0 | |
+| `gateway` thật | 20 dòng log, kèm `X-Api-Key` giả | 0 | 0 | 0 | 0 | 0 | API key giả 0 |
+
+**Đối chứng dương:**
+- Container tạm với `Serilog__MinimumLevel__Override__Microsoft=Information` (ngược cấu hình thật): **cursor 4 dòng, email 2 dòng** — phép đếm nhìn thấy dòng rò, và mức log trong `appsettings.json` đúng là thứ đang bảo vệ. Token vẫn 0 ở mức này (framework không log header).
+- Trong từng container thật, chuỗi chứa đúng giá trị biến khóa đếm ra **1** (`Jwt__SigningKey` ở Notification và Gateway, `Gateway__Introspection__InternalKey`): biến có giá trị và `grep` hoạt động; giá trị không rời container.
+- Regex email đếm **1** trên `alice@test.invalid`, **0** trên bản đã che `a***@test.invalid`.
+
+**Giới hạn:** với khóa THẬT chỉ dùng được token giả (không đọc khóa ra ngoài, Identity chưa bật), nên luồng token hợp lệ trên khóa thật để Bước 3b. Luồng token hợp lệ ở bước này chạy trên container tạm dùng khóa sinh tại chỗ.
+
+### 14.5 Dọn và baseline
+
+DB test đã `DROP ... WITH (FORCE)`, vhost test đã xóa (còn lại đúng vhost `/`), 0 database `%_test_%`, 0 container tạm. **Bốn database giống baseline:** 17 bảng, số dòng + md5 nội dung từng bảng khớp hoàn toàn (khác biệt có chủ đích duy nhất là index ở §14.2). Queue không đổi; `notification-alerts_error` vẫn 1 message.
+
+Ổ C: **6,7 GB** đầu bước → 6,5 GB trước build (sau khi chạy lại toàn bộ test) → 6,5 GB sau cả hai build → **6,5 GB** cuối bước. `docker system df` sau cùng: Images 1,945 GB; Volumes 309,1 MB; Build Cache 6,282 GB. Không prune, không xóa gì của Docker.
+
+**Trạng thái để lại cho Bước 3b:** `postgres`, `rabbitmq`, `notification-worker`, `gateway` đang chạy; các container khác dừng như baseline.
+
+Chưa kiểm ở bước này (thuộc 3b / 3c): token hợp lệ trên khóa thật, luồng đầy đủ qua Gateway tới service, `POST` qua cluster thật, IDOR, thời gian 404, độ trễ, tab thăm dò.
