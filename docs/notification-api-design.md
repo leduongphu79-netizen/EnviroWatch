@@ -1,6 +1,6 @@
 # Notification API (thông báo in-app, chỉ-đọc) — Thiết kế
 
-> **Trạng thái: BẢN NHÁP Bước 1, CHỜ chủ dự án duyệt.** Chưa sửa code nào.
+> **Trạng thái: thiết kế ĐÃ DUYỆT (§12); Bước 2 xong (§13), chờ duyệt trước Bước 3a.** Chỗ nào §12 / §13 khác thân tài liệu thì §12 / §13 thắng.
 > Khuôn mẫu: `docs/gateway-design.md` (§1 bảng route, §2 JWT, §3 `token_version`, §4 rate limit, §6 header), `docs/identity-api-design.md` (§6 JWT),
 > `docs/environmental-api-design.md` (khuôn 4 tầng, ProblemDetails), `docs/notification-service-design.md` (§4.1 bảng `notifications`).
 > Quy tắc làm việc: `docs/prompts/identity-api-phase1.md` (13 quy tắc) + an toàn Docker (không `down -v`, không prune, không recreate `postgres`, không
@@ -463,3 +463,98 @@ Thứ tự commit (nhỏ, tách theo bước):
 - Dung lượng ổ C: sau hai lần build image (notification-worker, gateway): còn 6,5 GB, ngưỡng dừng 5 GB; chưa biết mức tiêu thụ.
 - `ForwarderRequestConfig` / YARP: `POST` có thân JSON nhỏ qua cluster mới đi đúng (đã đúng với Identity, nhưng chưa thử với cluster này).
 - Hành vi trình duyệt (CORS cho `POST` + `Authorization` tới `/api/notifications/*`) — config không đổi nên kỳ vọng như Identity, chưa thử với Vue.
+
+## 12. Quyết định đã chốt (chủ dự án duyệt 2026-11-08)
+
+Cả 20 câu theo mặc định §10, kèm làm rõ:
+
+| Câu | Làm rõ |
+|---|---|
+| 4 | `upTo` không thuộc người gọi hoặc không tồn tại → 404, thân giống hệt nhau |
+| 10 | Dùng policy `account`; đo ở Bước 3c xem tab thăm dò có ăn ngân sách không |
+| 11 | Publish 5003 qua `NOTIFICATION_API_PORT`, theo đúng quy ước bind của các cổng khác |
+| 12 | Được thêm `Microsoft.AspNetCore.Authentication.JwtBearer` 10.0.0 (Notification), `Microsoft.AspNetCore.Mvc.Testing` 10.0.0 (chỉ project test), đổi SDK sang Web |
+| 16 | Chấp nhận giới hạn `token_version`; ghi tài liệu + có test chứng minh |
+| 19 | Retention chỉ thiết kế, không viết code |
+
+## 13. Kết quả Bước 2 (2026-11-08)
+
+Commit theo thứ tự §9: `09d4347` (SDK + package), `137ac8c` (host), `6cdbcb4` (JWT), `aa05eb2` (store + index), `eea579a` (endpoint), `04cd0da` (đối chiếu JWT), `0fac5ed` (Gateway), `7493dbd` (compose), và commit tài liệu này. Chưa chạy container dịch vụ nào (Bước 3).
+
+### 13.1 Số test (toàn solution chạy một lượt, tất cả xanh)
+
+| Project | Baseline | Sau Bước 2 | Thêm |
+|---|---|---|---|
+| `EnviroWatch.Notification.Worker.Tests` | 217 | **474** | +257 |
+| `EnviroWatch.Gateway.Tests` | 283 | **321** | +38 |
+| `EnviroWatch.IntegrationTests` | 154 | **190** | +36 |
+| `EnviroWatch.Identity.Api.Tests` | 389 | 389 | 0 |
+| `EnviroWatch.Environmental.Api.Tests` | 226 | 226 | 0 |
+| `EnviroWatch.Alert.Worker.Tests` | 68 | 68 | 0 |
+| `EnviroWatch.Ingestion.Worker.Tests` | 106 | 106 | 0 |
+| **Tổng** | 1443 | **1774** | +331 |
+
+Commit 3 (đổi host): 217 test cũ xanh nguyên vẹn, không sửa test nào. `dotnet list package --vulnerable --include-transitive`: Notification.Worker và Notification.Worker.Tests sạch. Sau khi chạy: không còn database `%_test_%`, vhost chỉ còn `/`, `notification_db` không đổi (0 thông báo, 3 dòng subscription, 4 index như cũ — bootstrapper mới chưa chạy trên DB này).
+
+`EnviroWatch.Notification.Worker.Tests` nay cần cả `rabbitmq` (2 test tiến trình thật, vhost riêng), ngoài `postgres`.
+
+### 13.2 Thử đột biến
+
+**64 đột biến, 63 bị bắt, 1 sống (tương đương).** Sửa tạm, build + test, khôi phục; SHA-256 mọi file nguồn đã chạm khớp sau khi chạy.
+
+| Nhóm | Số | Nội dung |
+|---|---|---|
+| IDOR, danh tính | 6 | bỏ `user_id = @user` ở từng câu SQL (list, count, mark read, anchor, UPDATE), lấy user từ query |
+| Đánh dấu đã đọc, phân trang | 12 | bỏ `COALESCE`, `<=` → `<` / `>=`, bỏ cận `upTo`, cursor `<=`, bỏ tie-break, trần `limit`, `limit=0`, bỏ lọc chưa đọc, `nextCursor` sai dòng, trần đếm, dạng chuẩn cursor |
+| Tham số JWT | 13 | thêm HS512, issuer, audience, `RequireSignedTokens`, hạn luôn đúng, skew 5 phút, không đòi `exp` (2 biến thể), `sub` rỗng, `role`, hình dạng claim, lộ lý do, `typ` |
+| Bảo vệ endpoint, khóa | 8 | bỏ `RequireAuthorization`, khóa rỗng vẫn map, khóa rỗng vẫn cấu hình JwtBearer, placeholder, 16 byte, số byte khác nhau, validator bỏ qua khóa yếu, issuer rỗng |
+| Phản hồi | 10 | 404 → 403, 400 thay 404, lộ user id, `no-store`, `nosniff`, cả hai lớp giới hạn thân, không làm sạch advice, whitelist comparator / metric, trần 8 điều kiện |
+| Schema (EXPLAIN) | 3 | bỏ từng index keyset, không bỏ index cũ |
+| Gateway | 12 | không chuyển / chuyển `Authorization` sai, thêm / bớt cluster trong tập, validator bỏ luật tự kiểm / luật `anonymous`, `anonymous` / API key / method / policy / `PathPattern` / cluster sai trong cấu hình |
+
+**Đột biến sống J07** (`if (expires is null && false)`): **tương đương.** Khi `exp` thiếu, dòng tiếp theo gọi `expires.Value` và ném ngoại lệ, IdentityModel coi là token không hợp lệ: kết quả vẫn là từ chối, chỉ khác đường đi. Đối chứng J07b (`exp` thiếu → chấp nhận) bị bắt. Giữ `if (expires is null) return false` vì nó nói rõ ý và không dựa vào ngoại lệ.
+
+### 13.3 EXPLAIN thực tế (200 000 dòng, `EXPLAIN (ANALYZE, BUFFERS)` trên đúng các câu SQL của `PostgresInboxStore`)
+
+Database riêng: một người dùng nặng 100 000 dòng + 1000 người × 100 dòng, 30 % chưa đọc, nội dung do đường gửi mail render thật, sau `VACUUM ANALYZE`. Khớp dự đoán §3.2.
+
+| Truy vấn | Kế hoạch thực tế | Dòng | Thực thi |
+|---|---|---|---|
+| list, trang đầu (người nặng) | `Index Scan using ix_notifications_user_created`, `Limit`, không Sort | 21 | 0,14 ms |
+| list, sâu 90 000 dòng | Cùng index; `ROW(created_at,id) < ROW(...)` nằm trong `Index Cond` | 21 | 0,20 ms |
+| list `unread=true` | `Index Scan using ix_notifications_user_unread_keyset` | 21 | 0,12 ms |
+| list `unread=true`, sâu 25 000 dòng | Cùng index, con trỏ trong `Index Cond` | 21 | 0,19 ms |
+| unread-count, người nặng (30 000 chưa đọc) | `Index Only Scan` trên index chưa đọc, `Limit` dừng ở 1001, `Heap Fetches: 3` | 1001 | 0,27 ms |
+| unread-count, người thường | `Index Only Scan`, `Heap Fetches: 0` | 30 | 0,08 ms |
+| mark read | `Index Scan using notifications_pkey`, `Filter: user_id` | 1 | 0,52 ms |
+| read-all (1000 dòng) | Neo qua `notifications_pkey`; `Nested Loop` + `Index Scan` index chưa đọc, `ROW(...) <= ROW(...)` trong `Index Cond` | 1000 | 28,1 ms |
+
+Thời gian là một lần đo cục bộ, cache đã ấm một phần: dùng để thấy hình dạng kế hoạch, không phải cam kết độ trễ.
+
+**Kích thước thật** (thay ước lượng §3.3): bảng + TOAST 195 MB, index 52 MB, tổng 248 MB cho 200 000 dòng: trung bình dòng 1 006 B, **1,3 KB / dòng kể cả index** (nằm ở đầu dưới của khoảng 1,3–1,8 KB). Ở quy mô giả định 9 000 dòng / ngày: ≈ 12 MB / ngày ≈ 4,3 GB / năm.
+
+### 13.4 "Chưa kiểm chứng" ở §11
+
+| Mục | Kết quả |
+|---|---|
+| Kế hoạch EXPLAIN, kích thước dòng | **Đã rõ** (§13.3) |
+| `WebApplicationFactory` có chạy khối bootstrap sau `Build()` | **Đã rõ: CÓ** (dự đoán trong design là sai). Test `Bootstrap_block_after_Build_runs_...` ghi lại. Vì vậy factory bắt buộc trỏ database test, thay cả `NpgsqlDataSource` và `DbContext`: chuỗi kết nối đọc trước `Build()` nên `UseSetting` không ghi đè được. Thứ tự bootstrap ở production không đổi |
+| Đổi host có đổi thứ tự khởi động / tắt | **Rõ ở mức đăng ký và tiến trình thật:** sweeper đăng ký trước bus, Kestrel cuối cùng (test); tiến trình thật chạy bootstrap, bind đủ 2 queue trên vhost riêng. **Chưa kiểm trong container** (3a) |
+| Thời gian 404 id lạ vs id người khác | **Chưa đo** (3b). Cùng một câu SQL, thân giống từng byte (có test) |
+| Dung lượng ổ C: sau hai lần build image | **Chưa biết.** Hiện còn **5,7 GB** (đầu bước 6,5 GB; phần lớn do volume Docker lớn lên khi tạo 200 000 dòng và WAL). Chỉ còn 0,7 GB trên ngưỡng dừng 5 GB, Bước 3a có thể chạm ngưỡng |
+| `POST` có thân JSON qua cluster mới | Có test với đích giả; **chưa thử với service thật** (3b) |
+| CORS trình duyệt | **Chưa thử** với Vue; cấu hình không đổi |
+
+### 13.5 Điểm lệch so với thiết kế
+
+1. **`AddAuthentication` luôn được đăng ký** (§4.2 viết "không `AddAuthentication`"). Chuỗi khóa phải đọc sau `Build()` mới thấy cấu hình cuối cùng. `WebApplication` tự chèn `UseAuthentication` khi có scheme, nên khi khóa rỗng phần cấu hình JwtBearer bỏ qua khóa. Test đã bắt đúng lỗi này (`/health` ném `IDX10703` khi khóa rỗng) trước khi sửa. Hành vi quan sát được đúng như thiết kế: API 404, `/health` 200, consumer chạy.
+2. **N3 dùng `read_at = COALESCE(read_at, @now)`**, không dùng `AND read_at IS NULL` + CTE (§1.3). CTE đọc theo ảnh chụp đầu câu lệnh, nên hai lần gọi song song có thể trả `readAt: null`; `COALESCE` đọc bản mới nhất sau khi chờ khóa dòng (test 20 lần song song).
+3. **`name` và `unit` của điều kiện lấy từ `MetricDisplay`**, không từ `payload` (§2): cùng nguyên tắc "tên từ bảng tin cậy". Từ `payload` chỉ lấy `metric`, `value`, `threshold`, `comparator`, `advice`.
+4. **Thêm khóa cấu hình `RabbitMq:VirtualHost`** (mặc định `/`, không đặt ở compose): cần để test tiến trình thật chạy trên vhost riêng.
+5. **`sub` là Guid rỗng bị từ chối** ở Notification; chặt hơn Gateway (chỉ đòi parse được). Identity không bao giờ phát `sub` rỗng nên không có khác biệt thực tế.
+6. **Advice dài có thể 501 ký tự** (500 + dấu `…` của `TextSanitizer` có sẵn).
+7. `docs/gateway-design.md` (§1, §3, §6.1) cập nhật ngay ở commit Gateway.
+
+**Ghi nhận thêm:** gọi thẳng cổng 5003 (không qua Gateway), đường lạ dưới `/api/v1` và method sai nhận 404 / 405 rỗng của framework, không phải ProblemDetails; qua Gateway các ca này là 404 allowlist. Sau khi từ chối thân quá lớn, Kestrel đóng kết nối, nên client phải mở kết nối mới cho request sau.
+
+**Hạ tầng dùng trong Bước 2:** `postgres` đang chạy sẵn; khởi động lại container `rabbitmq` đã dừng để chạy test vhost riêng, và dừng lại sau khi xong. Không build image, không chạy container dịch vụ, không đụng `.env`.

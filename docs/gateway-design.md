@@ -155,7 +155,7 @@ Gateway** tới khi hết hạn (≤ 15 phút + 30 s skew). Với bảng route �
 thêm an toàn. Ghi vào §13 và CLAUDE.md.
 
 > **Thay đổi 2026-11-08 (`docs/notification-api-design.md` §4.5, §6.3).** Bất biến nay là: route cần đăng nhập ⇒ cluster thuộc `RouteFacts.SelfAuthenticatingClusters`
-> = {`identity-cluster`, `notification-cluster}`: service **tự kiểm JWT** (cùng tham số, có test đối chiếu), Gateway không bao giờ là lớp kiểm duy nhất. Bất biến này **yếu hơn** bản cũ: nó **không còn** đảm bảo thu hồi
+> = {`identity-cluster`, `notification-cluster`}: service **tự kiểm JWT** (cùng tham số, có test đối chiếu), Gateway không bao giờ là lớp kiểm duy nhất. Bất biến này **yếu hơn** bản cũ: nó **không còn** đảm bảo thu hồi
 > tức thì, vì Notification không có `token_version`. Với N1–N4 không ai kiểm `tv`: token đã thu hồi đọc / đánh dấu đã đọc thông báo **của chính chủ** tối đa 15 phút 30 giây (đã chấp nhận). Mọi `/me/*`, `/admin/*` vẫn do Identity kiểm `tv`.
 > `RouteTableValidator` từ chối khởi động nếu route `notification-cluster` để `anonymous` hoặc nhận API key. Tập cluster là hằng trong mã, không phải cấu hình.
 
