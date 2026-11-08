@@ -55,5 +55,5 @@ export function usePolledResource<T>(fetcher: (signal: AbortSignal) => Promise<T
     poller.start();
   }
 
-  return { data, error, loading, restart };
+  return { data, error, loading, restart, stop: () => poller.stop() };
 }
