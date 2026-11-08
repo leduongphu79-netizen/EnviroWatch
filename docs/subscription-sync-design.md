@@ -1,7 +1,7 @@
 # Đồng bộ subscription Identity → Notification — Thiết kế (Phase 2)
 
-> **Trạng thái: BẢN NHÁP chờ duyệt (Bước 1, 2026-11-08). Chưa có dòng code nào, `EnviroWatch.Contracts` CHƯA đổi.**
-> Record C# ở §1 chỉ là phác thảo trong tài liệu này. Event mới chỉ vào Contracts ở Bước 2, **sau khi chủ dự án xác nhận cả nhóm đã đồng ý** (câu hỏi 1).
+> **Trạng thái: thiết kế đã duyệt (quyết định ở §12), Bước 2 đã code (kết quả ở §13). Chưa kiểm trong container (Bước 3).** Chỗ nào §12–§13 khác thân tài liệu thì §12–§13 thắng.
+> Cả nhóm đã đồng ý thêm hai record ở §1 vào Contracts (câu hỏi 1).
 > Alert, Ingestion, Environmental, Gateway: **không sửa**. Không có package mới. Không có giá trị bí mật nào trong tài liệu này.
 > Tài liệu này **thay thế** `docs/identity-api-design.md` §9 và bổ sung `docs/notification-service-design.md` §2. Chỗ nào khác nhau thì tài liệu này thắng (§0.4 nêu từng chỗ).
 
@@ -477,3 +477,51 @@ Biến môi trường mới: `IDENTITY_SUBSCRIPTION_SYNC_ENABLED` (`true`), `IDE
 - `.env` của các thành viên khác có thể đang đặt `NOTIFICATION_SEED_ENABLED=true`.
 - Dung lượng build thật cho Bước 2 và 3; ổ C: chỉ còn **7,5 GB**, sát ngưỡng dừng 5 GB.
 - Các ước lượng khối lượng ở §7 là ước lượng, không phải số đo.
+
+## 12. Quyết định đã chốt (chủ dự án duyệt 2026-11-08)
+
+| Câu | Quyết định |
+|---|---|
+| 1 | Cả nhóm đồng ý thêm `UserSubscriptionsSnapshot` + `UserSubscriptionEntry`. |
+| 2–14, 16–20 | Theo mặc định §10. |
+| 15 | **(c)** allowlist domain ở cửa gửi: `*` chỉ khi SMTP là mailhog / localhost, `*` với SMTP thật thì từ chối khởi động, `appsettings.json` mặc định rỗng = không gửi. Giới hạn của (a) được ghi nhận. **Xác minh email (b) là TODO BẮT BUỘC trước khi có SMTP thật hoặc triển khai công khai.** |
+
+Bổ sung khi duyệt: test rollback từng bước (2)–(4) kể cả bản ghi Version; `RuleIds = null` đi trọn đường; `region_id <> ALL(@regions)` với mảng rỗng và một phần tử; Bước 3b đo độ trễ đổi subscription → dòng xuất hiện ở Notification; CLAUDE.md (cuối Bước 3) thêm TODO xác minh email và liên kết hủy đăng ký trong mail.
+
+## 13. Kết quả Bước 2 (2026-11-08)
+
+**Test** (cần `postgres` + `rabbitmq` đang chạy):
+
+| Project | Trước | Sau | Mới |
+|---|---|---|---|
+| `EnviroWatch.Identity.Api.Tests` | 322 | **388** | 66 |
+| `EnviroWatch.Notification.Worker.Tests` | 113 | **217** | 104 |
+| `EnviroWatch.Gateway.Tests` | 283 | **283** | 0 |
+| `EnviroWatch.IntegrationTests` | 133 | **154** | 21 |
+
+Alert, Ingestion, Environmental: không sửa, test của chúng **không chạy lại** ở bước này (Contracts chỉ thêm record). Sau khi chạy không còn database `%_test_%` hay vhost `envirowatch-test-*`.
+
+**Các điểm "chưa kiểm chứng" ở §11:**
+
+| Điểm | Kết quả |
+|---|---|
+| `Mandatory` trong MassTransit 8.3.4 | **Hoạt động** trên RabbitMQ thật. API: `context.TryGetPayload<RabbitMqSendContext>(out var r)` rồi `r.Mandatory = true`. Không có binding → `MassTransit.MessageReturnedException`, không đánh dấu đã phát; có binding rồi thì lượt sau gửi được. Đối chứng không có cờ: broker vứt bỏ, không lỗi |
+| `IBus.Publish` khi broker không tới được | Tôn trọng `CancellationToken` (bus trỏ cổng không có gì lắng nghe, timeout 2 s, không treo) |
+| Serializer với `RuleIds` null, `[]`, trường lạ, trường vắng | Đúng giả định: null vẫn null, `[]` vẫn `[]`, trường lạ bị bỏ qua, trường vắng nhận null. Qua transport thật `RuleIds = null` cũng giữ nguyên |
+| `PublisherConfirmation` | Đặt tường minh trong `Program.cs` |
+| Hai test đối chiếu bảng luật | Đã chạy, xanh |
+| `.env` của thành viên khác; dung lượng Bước 3 | Vẫn chưa biết |
+
+**Thử đột biến:** 41 đột biến, **40 đỏ, 1 sống**. Sửa tạm, chạy test liên quan, khôi phục, kiểm SHA-256 từng file; script trong `.tmp/` đã xóa.
+
+- I16 (bỏ `PublishTimeout`) đỏ theo cách treo: `Hanging_broker_...` chờ vô hạn, phép thử cắt ở 420 s.
+- **N22 sống** (`LastIndexOf('@')` → `IndexOf('@')` trong `RecipientDomainPolicy`). Tương đương ở đường chạy thật: hai hàm chỉ khác nhau khi địa chỉ có từ hai `@`, mà `MimeMessageFactory` đã từ chối địa chỉ đó bằng `IsValidEmail` trước khi hỏi allowlist. Test `Domain_is_taken_after_the_last_at_sign` vì vậy không phân biệt được hai cách và tên của nó nói quá điều nó chứng minh.
+
+**Khác bản nháp:**
+
+- §2.1 nói snapshot lỗi dựng thì bỏ qua và đi tiếp: **không cài**, vì không có đường nào làm `SnapshotFactory` ném lỗi. Hệ quả: giới hạn "snapshot hỏng chặn hàng đợi" ở §11 không còn áp dụng theo hướng đó.
+- Thêm vào Notification: kiểm cấu hình trước khi khởi động, sai thì một dòng `FTL` nêu tên khóa rồi thoát mã 1 (cùng cách Identity), để ca `*` với SMTP thật không in stack trace.
+- `SeedOptions.Enabled` mặc định `false` trong code, không chỉ trong `appsettings.json`.
+- CLI không chạy bootstrapper: chưa có bảng thì cũng chưa có user nào để xếp hàng; lỗi DB trả mã 1.
+
+**Chưa kiểm chứng (để Bước 3):** đoạn nối trong hai `Program.cs` (đăng ký publisher nền, nhánh `else` tắt seed lúc khởi động, endpoint thật của consumer trên RabbitMQ); độ trễ thực tế; luồng đầy đủ qua Gateway tới MailHog. Allowlist kiểm bằng `MimeMessageFactory` và `SmtpEmailSender` thật, nhưng chưa qua SMTP thật.
