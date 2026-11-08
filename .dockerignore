@@ -15,3 +15,8 @@ docs/
 prototype/
 **/*.user
 **/node_modules/
+
+# Bi mat: khong bao gio dua vao build context, ke ca khi co Dockerfile lo COPY . .
+.env
+**/.env
+!.env.example
