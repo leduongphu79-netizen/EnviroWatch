@@ -100,7 +100,7 @@ hiện các con số dưới đây đang đồng nhất, giữ nguyên như vậ
 | `Serilog.Sinks.Console` | **6.0.0** | Common + 3 worker |
 | `Serilog.Enrichers.Environment` | **3.0.1** | Common |
 | `Yarp.ReverseProxy` | **2.3.0** | Gateway |
-| `Microsoft.AspNetCore.Authentication.JwtBearer` | **10.0.0** | Gateway, Identity.Api |
+| `Microsoft.AspNetCore.Authentication.JwtBearer` | **10.0.0** | Gateway, Identity.Api, Notification.Worker |
 | `Microsoft.Extensions.Hosting` | **10.0.0** | 3 worker |
 | `Microsoft.Extensions.Http` | **10.0.0** | Ingestion.Worker |
 | `BCrypt.Net-Next` | **4.0.3** | Identity.Api |
@@ -111,7 +111,7 @@ hiện các con số dưới đây đang đồng nhất, giữ nguyên như vậ
 | `coverlet.collector` | **6.0.4** | cả 7 project test |
 | `Testcontainers.PostgreSql` | **4.0.0** | IntegrationTests |
 | `Testcontainers.RabbitMq` | **4.0.0** | IntegrationTests |
-| `Microsoft.AspNetCore.Mvc.Testing` | **10.0.0** | Environmental.Api.Tests, Identity.Api.Tests, Gateway.Tests (kéo `Microsoft.AspNetCore.TestHost` 10.0.0; `WebApplicationFactory`) |
+| `Microsoft.AspNetCore.Mvc.Testing` | **10.0.0** | Environmental.Api.Tests, Identity.Api.Tests, Gateway.Tests, Notification.Worker.Tests (kéo `Microsoft.AspNetCore.TestHost` 10.0.0; `WebApplicationFactory`) |
 
 ### Docker base image
 
@@ -130,7 +130,7 @@ Ingestion.Worker, Alert.Worker, Notification.Worker.
 `EnviroWatch.Common` có `<FrameworkReference Include="Microsoft.AspNetCore.App" />`,
 mà cả 3 worker đều reference Common → container nền `runtime:10.0` thiếu shared
 framework ASP.NET Core và app chết lúc startup. **Đừng đổi lại thành `runtime:10.0`**
-khi nào worker còn phụ thuộc Common.
+khi nào worker còn phụ thuộc Common. Riêng Notification.Worker còn chạy Kestrel (mục Notification API).
 
 Image hạ tầng (xem `docker-compose.yml`): `postgres:16-alpine`,
 `rabbitmq:3.13-management-alpine`, MailHog.
@@ -153,7 +153,7 @@ src/
     EnviroWatch.Contracts/       # 4 event (kèm record phụ) + EnviroMetrics + RegionCatalog
     EnviroWatch.Common/          # Serilog, health check, exception middleware
   Gateway/
-    EnviroWatch.Gateway/         # YARP, port 5000 — allowlist 21 route, JWT, rate limit, CORS, API key (introspect)
+    EnviroWatch.Gateway/         # YARP, port 5000 — allowlist 25 route, JWT, rate limit, CORS, API key (introspect)
     EnviroWatch.Gateway.Tests/
   Services/
     Identity/
@@ -166,16 +166,17 @@ src/
       EnviroWatch.Environmental.Api/      # port 5002
       EnviroWatch.Environmental.Api.Tests/
     Alert/
-      EnviroWatch.Alert.Worker/           # worker
+      EnviroWatch.Alert.Worker/           # worker, không HTTP
       EnviroWatch.Alert.Worker.Tests/
     Notification/
-      EnviroWatch.Notification.Worker/    # worker
+      EnviroWatch.Notification.Worker/    # consumer + API đọc thông báo in-app (host Web), port 5003
       EnviroWatch.Notification.Worker.Tests/
 tests/
   EnviroWatch.IntegrationTests/  # contract shape + đối chiếu chéo bảng luật Alert↔Notification + bảng của tools/
                                  # + bảng metric Environmental↔Alert/Ingestion (đơn vị, số lẻ, thứ tự)
                                  # + Identity↔Alert (bảng luật) / ↔Notification (quy tắc email, che email)
                                  # + Gateway↔Identity (quy tắc khóa ký, tham số JWT, ApiKeyFormat, đường introspect)
+                                 # + Notification↔Identity (quy tắc khóa ký, tham số JWT; bộ ca chung JwtKeyCorpus)
                                  # + hình dạng / serializer event đồng bộ subscription, Identity↔Notification (cần Postgres)
 ```
 
@@ -183,12 +184,12 @@ tests/
 
 | Dịch vụ              | Host  | Container | Ghi chú                             |
 |----------------------|-------|-----------|-------------------------------------|
-| Gateway (YARP)       | 5000  | 8080      | cổng vào duy nhất ra ngoài; allowlist 21 route → `/api/v1/*` của service (xem mục Gateway) |
+| Gateway (YARP)       | 5000  | 8080      | cổng vào duy nhất ra ngoài; allowlist 25 route → `/api/v1/*` của service (xem mục Gateway) |
 | Identity.Api         | 5001  | 8080      | JWT, API key, subscription          |
 | Environmental.Api    | 5002  | 8080      | time-series readings, REST `/api/v1/*` |
 | Ingestion.Worker     | —     | —         | poll external sources, publish      |
 | Alert.Worker         | —     | —         | consume → đánh giá → publish        |
-| Notification.Worker  | —     | —         | consume alert → gửi email + lưu; consume snapshot subscription |
+| Notification API (Notification.Worker) | 5003 | 8080 | `NOTIFICATION_API_PORT`. Consume alert → gửi email + lưu; consume snapshot subscription; API đọc thông báo. Dev: đi vòng Gateway (bỏ rate limit / CORS / allowlist, JWT vẫn bị kiểm); production chỉ publish Gateway |
 | Postgres             | 5432  | 5432      | 4 database trong 1 container        |
 | RabbitMQ AMQP        | 5672  | 5672      |                                     |
 | RabbitMQ Mgmt UI     | 15672 | 15672     | user/pass mặc định `guest`/`guest`  |
@@ -202,9 +203,11 @@ Mọi host port có thể override qua `.env` (xem `.env.example`).
 1. **1 Postgres container, 4 database** — rẻ hơn, dễ quản lý trong dev. Vẫn đảm
    bảo mỗi service có DB riêng về mặt schema isolation. Production có thể split
    sau mà không đổi code (chỉ đổi connection string).
-2. **Workers không expose HTTP** — chúng chỉ cần kết nối RabbitMQ qua MassTransit.
+2. **Ingestion và Alert không expose HTTP** — chúng chỉ cần kết nối RabbitMQ qua MassTransit.
    Health check được bỏ qua ở lớp HTTP; thay vào đó container sẽ crash + restart
-   nếu bus không kết nối được.
+   nếu bus không kết nối được. **Ngoại lệ: Notification.Worker** nay là host Web (SDK
+   `Microsoft.NET.Sdk.Web`) vì có API đọc thông báo in-app và là chủ duy nhất của `notification_db`;
+   tên project giữ nguyên `EnviroWatch.Notification.Worker`, image vẫn `aspnet:10.0` (mục Notification API).
 3. **MassTransit transport là RabbitMQ** (không in-memory). Ngay cả trong dev,
    messaging phải đi qua broker thật để test đúng behavior.
 4. **Database bootstrap** — Phase 0 dùng `EnsureCreatedAsync`: mỗi service chỉ tạo một
@@ -294,6 +297,7 @@ docker compose up -d --build
 curl http://localhost:5000/health
 curl http://localhost:5001/health
 curl http://localhost:5002/health
+curl http://localhost:5003/health
 ```
 
 RabbitMQ UI: http://localhost:15672 (guest/guest)
@@ -307,14 +311,14 @@ dotnet build
 dotnet test
 ```
 
-Số test (đếm lại 2026-11-08, tất cả xanh; tổng **1443**):
+Số test (đếm lại 2026-11-08, tất cả xanh; tổng **1774**):
 
 | Project | Số test | Cần chạy sẵn |
 |---|---|---|
 | `EnviroWatch.Identity.Api.Tests` | 389 | `postgres`, `rabbitmq` |
-| `EnviroWatch.Notification.Worker.Tests` | 217 | `postgres` |
-| `EnviroWatch.Gateway.Tests` | 283 | không |
-| `EnviroWatch.IntegrationTests` | 154 | `postgres` |
+| `EnviroWatch.Notification.Worker.Tests` | 474 | `postgres`, `rabbitmq` |
+| `EnviroWatch.Gateway.Tests` | 321 | không |
+| `EnviroWatch.IntegrationTests` | 190 | `postgres` |
 | `EnviroWatch.Environmental.Api.Tests` | 226 | `postgres` |
 | `EnviroWatch.Alert.Worker.Tests` | 68 | `postgres`, `rabbitmq` |
 | `EnviroWatch.Ingestion.Worker.Tests` | 106 | không |
@@ -403,9 +407,9 @@ Thiết kế + mọi quyết định đã chốt: `docs/ingestion-service-design
 
 Thiết kế + quyết định đã chốt: `docs/notification-service-design.md` (§13).
 
-- **Project test: `EnviroWatch.Notification.Worker.Tests`** — 217 test (SMTP giả `RecordingEmailSender`, MassTransit
-  test harness in-memory, test trên Postgres thật, một tiến trình thật cho ca từ chối khởi động). Cần `docker compose up -d postgres`; database
-  riêng `notification_test_<guid>` (DROP khi xong), **không** chạm `notification_db`, RabbitMQ hay MailHog.
+- **Project test: `EnviroWatch.Notification.Worker.Tests`** — 474 test (217 đường email + 257 API đọc, xem mục Notification API; SMTP giả `RecordingEmailSender`, MassTransit
+  test harness in-memory, test trên Postgres thật, tiến trình thật cho các ca khởi động). Cần `docker compose up -d postgres rabbitmq` (tiến trình thật dùng vhost riêng `envirowatch-test-<guid>`); database
+  riêng `notification_test_<guid>` (DROP khi xong), **không** chạm `notification_db`, vhost `/` hay MailHog.
 - **Cấu trúc:** `Domain/` thuần (`AlertNoticeFactory` whitelist, `AlertKey`, `RecipientSelector`, `NotificationPlanner`,
   `EmailRenderer`, `DeliveryDispatcher`, `AlertNotificationService`, `RetrySweepRunner`, `InMemory/`), `Data/` (Npgsql trực
   tiếp + `NotificationDbBootstrapper`, `SubscriptionSeeder`), `Email/` (MailKit), `Messaging/` (queue `notification-alerts`),
@@ -576,7 +580,7 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/identity-api-des
 
 Thiết kế + quyết định đã chốt + kết quả: `docs/gateway-design.md` (§14 quyết định, §15–§16 Bước 2, §17 sau duyệt, §18 Bước 3a, §19 Bước 3b).
 
-- **Project test: `EnviroWatch.Gateway.Tests`** — 283 test: `WebApplicationFactory` ở môi trường `Production`, đích giả qua
+- **Project test: `EnviroWatch.Gateway.Tests`** — 321 test: `WebApplicationFactory` ở môi trường `Production`, đích giả qua
   `IForwarderHttpClientFactory` thay thế (không mở cổng), Identity giả cho introspect, `TimeProvider` điều khiển (JWT, cache, bảng phân vùng),
   tiến trình thật `EnviroWatch.Gateway.dll` cho khởi động xấu. Không mạng thật, không RabbitMQ, không Postgres. `IntegrationTests` có thêm
   `GatewayIdentityCrossCheckTests` (quy tắc khóa ký, tham số JWT, claim / vai trò, `ApiKeyFormat`, đường + header introspect). Thử đột biến:
@@ -588,7 +592,7 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/gateway-design.m
   `BodySize`, `CredentialGuard`, `ProxySetup`, `RouteTableValidator`, `GatewayProblems`), `ApiKeys/` (`ApiKeyFormat` bản sao, `IntrospectionCache`,
   `IntrospectionClient`, `ApiKeyAuthentication`), `GatewayOptions.cs`, `GatewaySetup.cs`. Thứ tự middleware trong `Program.cs` là một phần của
   thiết kế bảo mật (design §4.1).
-- **Allowlist 21 route YARP** (`appsettings.json`, mỗi route `Methods` cố định, `PathPattern` vào `/api/v1/...`):
+- **Allowlist 25 route YARP** (`appsettings.json`, mỗi route `Methods` cố định, `PathPattern` vào `/api/v1/...`):
 
   | Route công khai | Xác thực | Hạn mức |
   |---|---|---|
@@ -600,11 +604,12 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/gateway-design.m
   | `POST /api/identity/me/password` | đăng nhập | `auth-strict` |
   | `/api/identity/me/api-keys` (GET, POST), `me/api-keys/{id}` (DELETE) | developer / admin | `account` |
   | `GET /api/identity/admin/users`, `POST admin/users/{id}/disable` / `enable`, `PUT admin/users/{id}/role` | admin | `account` |
+  | `GET /api/notifications`, `/unread-count`; `POST /api/notifications/{id}/read`, `/read-all` (4 route `notif-*`) | đăng nhập | `account` |
 
   Đường / method không khai báo (kể cả health service, `/internal/...`) → cùng một 404 ProblemDetails, không chuyển tiếp. Biến route `.` / `..`
   → 404. Khởi động **từ chối** (một dòng FTL, mã 1) nếu route dùng catch-all, thiếu `Methods` / `AuthorizationPolicy` / `RateLimiterPolicy`,
-  `PathPattern` ngoài `/api/v1/`, có đoạn `internal`, hoặc route cần đăng nhập không trỏ tới `identity-cluster` (bất biến: chỉ Identity kiểm
-  `token_version`). Gateway lọc vai trò bằng claim `role`; Identity kiểm lại bằng DB.
+  `PathPattern` ngoài `/api/v1/`, có đoạn `internal`, hoặc route cần đăng nhập không trỏ tới cluster tự kiểm JWT (hằng `RouteFacts.SelfAuthenticatingClusters` = {`identity-cluster`, `notification-cluster`}; Gateway không bao giờ là lớp
+  kiểm duy nhất, nhưng bất biến này **không** còn bảo đảm thu hồi tức thì: Notification không có `token_version`), hoặc route `notification-cluster` để `anonymous` / nhận API key. Gateway lọc vai trò bằng claim `role`; Identity kiểm lại bằng DB.
 - **JWT:** tham số giống Identity (chỉ HS256, iss / aud, `LifetimeValidator` theo `TimeProvider`, skew 30 s), đòi `sub` Guid + `role` ∈
   user / developer / admin. Credential sai trên route ẩn danh → 401 (không hạ xuống ẩn danh), trừ `/auth/*`. Bearer + `X-Api-Key` → 400.
 - **Cấu hình — chỉ TÊN, giá trị bí mật chỉ trong `.env` của chủ dự án:**
@@ -628,7 +633,7 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/gateway-design.m
   Identity); cache theo SHA-256(key) **60 s hợp lệ / 10 s không hợp lệ**, hết hạn tuyệt đối, **single-flight**, trần 10 000 mục ⇒ **độ trễ thu hồi
   tối đa 60 s**. Chống khuếch đại: L1 → route không nhận key → định dạng → cache → **L2 theo IP chỉ khi cache trượt** → đồng thời 8 + chờ 32.
   Identity lỗi / chậm (timeout 2 s) / mã lạ → **503 + `Retry-After: 5` (fail-closed)**, không cache lỗi, không stale-if-error; JWT và ẩn danh không
-  phụ thuộc Identity. Service không nhận `X-Api-Key`; `Authorization` chỉ tới Identity.
+  phụ thuộc Identity. Service không nhận `X-Api-Key`; `Authorization` chỉ chuyển tới hai cluster tự kiểm JWT (Identity, Notification), Environmental vẫn bị gỡ.
 - **CORS:** origin từ cấu hình, không credentials, methods GET / POST / PUT / PATCH / DELETE, headers `Authorization`, `Content-Type`, `X-Request-Id`
   (**không** `X-Api-Key`), expose `Retry-After`, `X-Request-Id`, max-age 10 phút; 401 / 429 vẫn mang ACAO; **`Vary: Origin` tường minh cho mọi
   phản hồi** (framework không tự thêm khi chỉ có một origin).
@@ -642,7 +647,7 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/gateway-design.m
   (ở Information YARP log URL kèm query — có test đối chứng). HttpClient introspect `RemoveAllLoggers()`; khóa nội bộ chỉ log "configured".
 - **Đã chạy end-to-end** (2026-11-08):
   - 3a: 13/13 khởi động xấu (Gateway + Identity) → mã 1, đúng một FTL, giá trị 0 lần; `INTERNAL_API_KEY` rỗng → Gateway 503 cho key, Identity 404
-    endpoint; 21/21 route qua cổng 5000; 12 đường bị từ chối cùng một hash 404; Kestrel giải mã + rút gọn `..` / `%2e%2e` **trước** routing, `%2F`
+    endpoint; 21/21 route (số route lúc đó, nay 25) qua cổng 5000; 12 đường bị từ chối cùng một hash 404; Kestrel giải mã + rút gọn `..` / `%2e%2e` **trước** routing, `%2F`
     giữ nguyên → 404; body 33 KB → 413 (cả chunked); CORS / header đúng; rò rỉ log 0 (có đối chứng).
   - 3b (hạn mức NÂNG CAO qua biến shell cho luồng chức năng; MẶC ĐỊNH cho 429): E1–E6 bằng key → 1 introspect; key thu hồi → 200 tới +59,4 s,
     **401 lúc +60,5 s**; key lạ gọi lại trong 10 s không introspect; **100 request song song cùng key mới = 1 introspect**; token 1 phút → **401 ở
@@ -726,7 +731,41 @@ Thiết kế + quyết định + kết quả: `docs/subscription-sync-design.md`
     thay vì `measurement`; hoặc peek (`ack_requeue_true`) xác nhận rồi mới purge đúng queue đó.
   - Test chạy tiến trình thật hoặc host thật **phải** đặt DB và broker riêng hoặc trỏ vào đích không tồn tại, không bao giờ rơi về `appsettings.json`. Sự cố N17: đột biến tắt validator làm worker khởi
     động thật trong test, chạy 60 s trên `notification_db` và vhost `/`, đổi 3 dòng seed và tạo queue. Nay `IdentityProcess`, `IdentityApiFactory`, `EnvironmentalApiFactory` và test tiến trình của Notification đều
-    trỏ đích không tồn tại, có test chứng minh.
+    trỏ đích không tồn tại hoặc database + vhost riêng, có test chứng minh.
+
+## Notification API (Phase 2 — đã xong)
+
+Thiết kế + quyết định + kết quả: `docs/notification-api-design.md` (§12 quyết định, §13 Bước 2, §14–§16 Bước 3). Nằm trong `EnviroWatch.Notification.Worker` (chủ duy nhất của `notification_db`);
+MassTransit, sweeper và bootstrap giữ nguyên thứ tự, Kestrel start sau cùng.
+
+- **Test:** phần API của `EnviroWatch.Notification.Worker.Tests` (257 test): unit thuần, `WebApplicationFactory` ở `Production`, Postgres thật (kèm `EXPLAIN` 200 000 dòng), tiến trình thật trên database
+  `notification_test_<guid>` + vhost `envirowatch-test-<guid>`. Thử đột biến: 64, 63 đỏ, 1 sống là tương đương (J07, design §13.2). `WebApplicationFactory` **có** chạy khối bootstrap sau `Build()`, nên factory
+  bắt buộc trỏ database test (thay cả `NpgsqlDataSource` và `DbContext`).
+- **Cấu trúc:** `Domain/Inbox/` thuần (`InboxCursor`, `IInboxStore`, `InboxMapper` whitelist, `InboxService`), `Domain/InMemory/InMemoryInboxStore`, `Data/PostgresInboxStore`, `Hosting/` (`InboxEndpoints`, `ProblemResults`,
+  `ResponseModels`, `ApiResponseHeadersMiddleware`), `Hosting/Security/JwtSetup`, `JwtOptions.cs`. `IInboxStore` tách khỏi `INotificationStore`; mọi phương thức nhận `userId` ở tham số đầu, `userId` chỉ từ claim `sub`.
+- **Endpoint** (mọi vai trò đã đăng nhập; nội bộ `/api/v1/notifications...`, qua Gateway `/api/notifications...`, policy `account`):
+
+  | Endpoint | Ghi chú |
+  |---|---|
+  | `GET /api/notifications` | Keyset cursor, `limit` mặc định 20, tối đa 50; `unread=true\|false`; sắp theo `created_at` (thời điểm đến), mới nhất trước |
+  | `GET /api/notifications/unread-count` | Trần đếm 1000 + cờ `capped` |
+  | `POST /api/notifications/{id}/read` | Idempotent, giữ `readAt` lần đầu; trả thông báo |
+  | `POST /api/notifications/read-all` | Thân `{"upTo":"<id>"}` **bắt buộc**: thông báo đến sau mốc không bị đánh dấu; trả `{marked}` |
+
+- **Phản hồi:** DTO whitelist, không có Guid vùng, email, user id, subscription id (vùng theo slug / tên từ `RegionCatalog`, luật từ `AlertRuleDisplay`). Id lạ, id của người khác, id sai định dạng, `upTo` của người khác: cùng 404, **thân giống hệt**.
+  `Cache-Control: no-store` + `X-Content-Type-Options: nosniff` trên mọi phản hồi `/api`. Thân tối đa 4 KB.
+- **Bảng:** 2 index keyset `ix_notifications_user_created`, `ix_notifications_user_unread_keyset` (bootstrapper tạo; index cũ `ix_notifications_user_unread` đã bỏ). Thông báo in-app vẫn tạo khi mail `suppressed`.
+- **Cấu hình và khóa:**
+
+  | `.env` / khóa | Ánh xạ | Ghi chú |
+  |---|---|---|
+  | `JWT_SIGNING_KEY` (bí mật), `JWT_ISSUER`, `JWT_AUDIENCE` | `Jwt__*` | CÙNG biến với Identity / Gateway. **Rỗng:** API tắt (404), consumer vẫn chạy, đúng một Warning. **Yếu / placeholder:** thoát mã 1 + đúng một dòng FTL, cả đường email chết (chấp nhận: Identity / Gateway cùng khóa cũng không chạy) |
+  | `NOTIFICATION_API_PORT` | cổng host | Mặc định 5003 |
+  | — | `RabbitMq:VirtualHost` | Mặc định `/`, compose không đặt; dùng cho test tiến trình thật |
+
+- **JWT:** sao chép tham số và quy tắc khóa của Identity / Gateway (HS256, iss, aud, skew 30 s, `sub` Guid, `role` hợp lệ; không có `token_version`). `NotificationIdentityCrossCheckTests` + bộ ca chung `JwtKeyCorpus` (IntegrationTests) đỏ nếu lệch. Không tin header danh tính.
+- **Khuyến nghị cho Vue:** thăm dò `unread-count` mỗi 60 s, dừng khi `document.hidden`, chỉ một tab đại diện, tôn trọng `Retry-After`. Một tab thăm dò 30 s chỉ tốn 1,7 % ngân sách 120 / phút; khoảng 55 tab mới chạm trần (giả định 10 thao tác / phút).
+- **Đã chạy end-to-end** (Bước 3a–3c, 2026-11-08): khóa JWT thật; qua Gateway và cổng 5003; IDOR hai chiều 404 giống từng byte; token 60 s → 401 lúc +90,1 s; 120 yêu cầu → 429, `Retry-After` 60; `read_at` khớp DB 183/183; EXPLAIN không Seq Scan; rò rỉ log 0 có đối chứng; bốn database về baseline.
 
 ## Giới hạn đã biết
 
@@ -746,9 +785,9 @@ Thiết kế + quyết định + kết quả: `docs/subscription-sync-design.md`
   trung vị 257 / 254 ms, p95 287 / 275 ms) — số đo thực nghiệm, không phải chứng minh. Log của container tạm ở ca hạn token 1 phút (3b)
   bị xóa theo `--rm` nên không được đếm rò rỉ.
 - **Gateway — `token_version`:** Gateway không có DB của Identity; token đã thu hồi (đổi mật khẩu / vai trò, vô hiệu hóa) vẫn qua Gateway tới
-  khi hết hạn (≤ 15 phút 30 giây). Với allowlist hiện tại chỉ đổi được **hạn mức tầng user ở E-route** (dữ liệu vốn công khai); mọi route cần
-  đăng nhập đều tới Identity, nơi kiểm `token_version` (bất biến có test + kiểm lúc khởi động). Đã thấy thật ở 3b.
-- **Gateway — đi vòng ở dev:** cổng 5001 / 5002 publish ra host nên bỏ qua được allowlist, rate limit, CORS, kiểm API key. Identity vẫn tự kiểm JWT,
+  khi hết hạn (≤ 15 phút 30 giây). Với E-route chỉ đổi được **hạn mức tầng user** (dữ liệu vốn công khai); mọi route Identity cần đăng nhập vẫn
+  do Identity kiểm `token_version`; route `notif-*` không ai kiểm (xem Notification API). Đã thấy thật ở 3b.
+- **Gateway — đi vòng ở dev:** cổng 5001 / 5002 / 5003 publish ra host nên bỏ qua được allowlist, rate limit, CORS, kiểm API key. Identity vẫn tự kiểm JWT,
   endpoint nội bộ vẫn cần khóa nội bộ; Environmental vốn công khai. Production: chỉ publish cổng Gateway.
 - **Gateway — HS256 khóa chung:** Gateway giữ khóa **phát hành** được token (như Identity). Hướng nâng cấp RS256.
 - **Gateway — rate limit trong bộ nhớ, một instance:** restart xóa bộ đếm; nhiều instance thì mỗi cái đếm riêng.
@@ -773,7 +812,12 @@ Thiết kế + quyết định + kết quả: `docs/subscription-sync-design.md`
 - **Log `ERR` của MassTransit khi publish bị trả lại:** một dòng `S-FAULT` kèm stack trace mỗi lần thử lại (khoảng lùi tối đa 60 s), không có dữ liệu nhạy cảm. Cam kết "tối đa một Warning mỗi phút" chỉ áp cho log của service.
 - **`/health` của Identity không phản ánh bus:** vẫn `Healthy` khi RabbitMQ sập (đã thấy thật ở 3c). Hợp lý cho liveness; giám sát backlog bằng số user có `published_version < version`.
 - **Nhiều instance publisher** chỉ gửi trùng (Notification bỏ qua nhờ Version), không phân chia việc.
-- **Đồng bộ một chiều:** Vue chưa đọc được thông báo in-app; không có mail "đã hết cảnh báo" (không có `AlertResolved`).
+- **Không có mail "đã hết cảnh báo"** (không có `AlertResolved`).
+- **Notification API — `token_version`:** token đã thu hồi đọc / đánh dấu đã đọc được thông báo của chính chủ tới khi hết hạn, ≤ 15′30″ (đo được 931,6 s sau `iat`). Mọi việc khác của tài khoản vẫn do Identity kiểm.
+- **Notification API — thời gian 404:** không phát hiện chênh lệch giữa id lạ và id của người khác ở quy mô đã đo (localhost, bảng 183 dòng), nhưng điều đó **không** chứng minh là không phân biệt được; bảo vệ thật là thân 404 giống hệt.
+- **Notification API — N4:** khoảng 51 ms khi client ghi header và body thành hai lần TCP, khoảng 7 ms khi một lần (gọi thẳng 5003 cũng vậy). Chưa xác định nguyên nhân; cần kiểm bằng trình duyệt thật.
+- **Notification API — khác:** không có push (Vue phải thăm dò); con trỏ không ký (chỉ mang vị trí); `/health` không phản ánh bus / DB; HS256 khóa chung (như Gateway).
+- **Bảng `notifications` tăng khoảng 4,3 GB / năm ở quy mô giả định** (đo được 1,3 KB / dòng kể cả index, 9 000 dòng / ngày). Retention (đã đọc > 90 ngày, tất cả > 180 ngày, xóa theo lô): **TODO Phase 3**, mới thiết kế.
 
 ## Lưu ý khi build Docker
 
@@ -781,6 +825,12 @@ Repo có `.dockerignore` loại `**/bin/` và `**/obj/`. **Đừng xóa nó.** C
 `COPY src/... src/...` rồi `dotnet publish --no-restore`; nếu `obj/` của host bị copy vào
 container thì `project.assets.json` (đường dẫn Windows) ghi đè bản restore trong container và
 build chết với `NETSDK1064: Package ... was not found`.
+
+## Lưu ý vận hành
+
+- **Dừng service TRƯỚC RabbitMQ.** Dừng đồng loạt làm worker bị giết mã 137 sau 10 s; với broker còn sống, `notification-worker` và `identity-api` thoát trong 0,5 s, mã 0.
+- **Giữ ổ C trên 5 GB khi build Docker.** Đo trước và sau mỗi lần build; không tự prune.
+- **Notification API cần `Jwt__SigningKey` cùng khóa với Identity / Gateway**, nếu không mọi token bị 401.
 
 ## Giai đoạn kế tiếp
 
@@ -792,8 +842,8 @@ build chết với `NETSDK1064: Package ... was not found`.
 - ~~Environmental: lưu time-series + GET current/historical.~~ **đã xong (Phase 1)** — Phase 2: retention, JWT, `activeAlerts`
   (sau `AlertResolved`).
 - ~~Notification: template email, MailKit → MailHog, lưu lịch sử. Consume `AlertTriggered` +
-  `CompositeAlertTriggered`.~~ **đã xong (Phase 1)**; nguồn subscription từ Identity **đã xong (Phase 2)**. Còn lại: API đọc `notifications` cho Vue, (nếu thêm `AlertResolved` vào
+  `CompositeAlertTriggered`.~~ **đã xong (Phase 1)**; nguồn subscription từ Identity **đã xong (Phase 2)**. API đọc `notifications` cho Vue **đã xong (Phase 2)**. Còn lại: (nếu thêm `AlertResolved` vào
   Contracts) mail hết cảnh báo, liên kết hủy đăng ký trong mail.
-- ~~Gateway: JWT validation + rate limit middleware + introspect API key.~~ **đã xong (Phase 1)** — allowlist 21 route, CORS, header, API key
+- ~~Gateway: JWT validation + rate limit middleware + introspect API key.~~ **đã xong (Phase 1)** — allowlist 25 route, CORS, header, API key
   (Tầng 2). Về sau: RS256, rate limit nhiều instance, TLS + HSTS, ngoại lệ CSP cho Swagger.
-- Frontend Vue 3 + Vite.
+- **Còn lại:** Frontend Vue 3 + Vite; retention `notifications`; `AlertResolved` (tùy chọn); xác minh email trước khi dùng SMTP thật; liên kết hủy đăng ký trong mail; CI (service `postgres` / `rabbitmq`); EF Core migrations.
