@@ -1,10 +1,13 @@
 // Noi duy nhat lap rap cac doi tuong loi. Test goi buildServices voi bo gia.
 import { inject, type InjectionKey } from 'vue';
 import { ApiClient, createTransport } from '../api/client';
+import { IdentityApi } from '../api/identity';
+import { ApiError } from '../api/problem';
+import type { LoginRequest } from '../api/types';
 import { systemClock, type Clock } from '../auth/clock';
 import { chooseLockProvider, type LockManagerLike, type LockProvider } from '../auth/locks';
 import { RefreshCoordinator, type Transport } from '../auth/refresh';
-import { SessionStore, UserScope, type StorageChange, type StorageLike } from '../auth/session';
+import { SessionStore, UserScope, isTokenResponse, sessionFromTokens, type StorageChange, type StorageLike } from '../auth/session';
 import { RateLimitBlocks } from '../ratelimit/blocks';
 
 export interface Services {
@@ -14,6 +17,8 @@ export interface Services {
   blocks: RateLimitBlocks;
   client: ApiClient;
   userScope: UserScope;
+  identity: IdentityApi;
+  signIn(body: LoginRequest): Promise<void>;
   /** Router dang ky sau khi tao, vi client phai co truoc router. */
   setSessionEndedHandler(handler: () => void): void;
 }
@@ -43,6 +48,8 @@ export function buildServices(deps: ServiceDeps): Services {
     onSessionEnded: () => sessionEnded(),
   });
 
+  const identity = new IdentityApi(client);
+
   return {
     clock: deps.clock,
     store,
@@ -50,6 +57,15 @@ export function buildServices(deps: ServiceDeps): Services {
     blocks,
     client,
     userScope,
+    identity,
+    async signIn(body) {
+      const tokens = await identity.login(body);
+      if (!isTokenResponse(tokens)) {
+        throw new ApiError({ status: 0, code: 'unknown' });
+      }
+
+      store.write(sessionFromTokens(tokens, deps.clock.now()));
+    },
     setSessionEndedHandler(handler) {
       sessionEnded = handler;
     },

@@ -17,6 +17,8 @@ declare module 'vue-router' {
 export const appRoutes: RouteRecordRaw[] = [
   { path: '/', name: 'map', component: () => import('../views/MapView.vue'), meta: { title: 'Air quality map' } },
   { path: '/regions/:slug', name: 'region', component: () => import('../views/RegionView.vue'), meta: { title: 'Region' } },
+  { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), meta: { title: 'Sign in' } },
+  { path: '/register', name: 'register', component: () => import('../views/RegisterView.vue'), meta: { title: 'Register' } },
   { path: '/forbidden', name: 'forbidden', component: ForbiddenView, meta: { title: 'Not allowed' } },
   { path: '/session-ended', name: 'session-ended', component: SessionEndedView, meta: { title: 'Session ended' } },
   { path: '/error', name: 'error', component: ErrorView, meta: { title: 'Something went wrong' } },
