@@ -1,6 +1,6 @@
 # EnviroWatch — Thiết kế Frontend Vue 3 + Vite
 
-Ngày viết: 2026-11-09. Trạng thái: **Bước 1, chờ duyệt.** Chưa có mã ứng dụng, chưa cài package nào, chưa tạo thư mục `frontend/`.
+Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; đang làm Bước 2a.
 Nguồn sự thật về API: `docs/frontend-handoff.md`; tài liệu này không lặp lại hợp đồng API, chỉ dẫn chiếu theo số route (R1–R25) và số mục.
 
 | Nhãn | Nghĩa |
@@ -409,7 +409,7 @@ gửi với token T
 - Tab khác nhận sự kiện `storage` với giá trị `null` → dừng poller, xóa cache, về `/login` nếu đang ở trang cần đăng nhập.
 - `storage` báo **`user.id` khác** (đăng nhập tài khoản khác ở tab kia) → xóa toàn bộ cache theo người dùng rồi tải lại trang, tránh hiển thị thông báo của người trước.
 - Đổi mật khẩu thành công: xóa phiên, về `/login` (handoff §2.2).
-- `?redirect=` chỉ nhận đường dẫn bắt đầu bằng đúng một `/` và không chứa `\` (chống open redirect).
+- `?redirect=` chỉ nhận đường dẫn bắt đầu bằng đúng một `/` và không chứa `\` (chống open redirect); **từ chối cả `/login` và `/register`** (chống vòng lặp sau đăng nhập).
 
 Sau đăng ký (`201`, không có token): chuyển sang `/login` với email điền sẵn, không tự đăng nhập (tiết kiệm một lần băm và một lượt `auth-strict`).
 
@@ -468,6 +468,7 @@ base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 | `form-action 'none'` | Form chỉ xử lý bằng JS; JS lỗi thì mật khẩu không bị gửi đi theo query |
 
 Vite dev không đặt CSP, nên CSP **chỉ kiểm được ở container** (Bước 3a). Leaflet và uPlot chạy dưới CSP này **[chưa kiểm]**.
+**Đã chốt:** nếu CSP làm hỏng Leaflet / uPlot ở B12 thì **DỪNG và báo; không tự nới `style-src` / `script-src`**.
 
 Header khác: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin` (xem §6.5).
 
@@ -510,8 +511,10 @@ Hệ quả: **nginx không được chép `Referrer-Policy: no-referrer` của G
 
 | Tầng | Image | Việc |
 |---|---|---|
-| build | `node:24-alpine` (60 MB nén **[đo]**) | `npm ci --ignore-scripts`; `vue-tsc`; `vite build` với `ARG VITE_API_BASE_URL` |
-| runtime | `nginxinc/nginx-unprivileged:stable-alpine` (24 MB nén **[đo]**) | Chép `dist/` + `default.conf` |
+| build | `node:24.16.0-alpine3.24` (cùng Node với máy dev; bản `24-alpine` 60 MB nén **[đo]**) | `npm ci --ignore-scripts`; `vue-tsc`; `vite build` với `ARG VITE_API_BASE_URL` |
+| runtime | `nginxinc/nginx-unprivileged:1.30.6-alpine3.24` (bản `stable-alpine` 24 MB nén **[đo]**) | Chép `dist/` + `default.conf` |
+
+**Đã chốt:** image ghim tag version cụ thể, không dùng tag trôi (`24-alpine`, `stable-alpine`); hai tag trên đã tra có trên Docker Hub **[đo]**.
 
 Vì sao image `unprivileged`: chạy không root, nghe 8080, khớp quy ước "container 8080" của repo. Thay thế: `nginx:stable-alpine` (25 MB), master chạy root.
 `API_ORIGIN` của CSP và `VITE_API_BASE_URL` lấy từ **cùng một build arg**, để hai giá trị không lệch nhau.
@@ -548,7 +551,7 @@ Dư địa thật: **6,3 − 5,0 = 1,3 GB**. Ước lượng, chưa đo:
 |---|---|
 | `frontend/node_modules` (host) | ~130 MB **[đo trên registry]** |
 | Cache npm trong `.tmp/` | ~60 MB, xóa được |
-| Image `node:24-alpine` giải nén | ~170 MB |
+| Image `node:24.16.0-alpine3.24` giải nén | ~170 MB |
 | Layer `npm ci` trong build | ~130 MB |
 | Image runtime + dist | ~65 MB |
 | **Tổng** | **~550 MB** |
@@ -569,7 +572,7 @@ Bộ giả dùng chung (`tests/fakes/`): `FakeLockManager` (FIFO), `FakeStorage`
 | `refresh` | Hai tab → **đúng 1** POST refresh; năm request song song một tab → 1; tab thua dùng token mới; `401` kết thúc phiên; **`429`, `5xx`, mạng giữ phiên**; timeout khóa; response thiếu trường; cả hai `LockProvider` |
 | `client` | Gắn Bearer; không có phiên thì **không** có header; URL tuyệt đối bị từ chối; làm mới chủ động ở 61 s / 59 s; 401 → làm mới → thử lại **đúng 1 lần**; 401 lần hai → về login, không lặp; `/auth/*` không kích hoạt làm mới; 403 làm mới một lần; khối chặn 429 |
 | `problem` | Đủ trường; thân không phải JSON; `Retry-After` thiếu / rác; `problemMessages` phủ đủ Phụ lục A |
-| `redirect` | `/x` nhận; `//evil`, `/\evil`, `https://evil`, rỗng bị bỏ |
+| `redirect` | `/x` nhận; `//evil`, `/\evil`, `https://evil`, rỗng, `/login`, `/register` bị bỏ |
 | `poller` | 60 s; dừng khi ẩn; chạy ngay khi hiện lại nếu đã quá 60 s; một đại diện giữa nhiều tab; đổi đại diện không tạo chùm; `Retry-After`; lùi khi mạng lỗi; dừng khi đăng xuất |
 | Router | Chưa đăng nhập → `/login`; sai vai trò → trang không đủ quyền |
 | Thành phần | `MetricCard` (`unit: ""`, `value: null`, stale); chọn màu chữ; form subscription (`ineffective-subscription`); inbox (cursor, `null`, `read-all` với `upTo` là id mới nhất); badge `1000+`; đếm ngược 429 |
@@ -659,6 +662,20 @@ Tuân thủ 13 quy tắc: file tạm chỉ ở `.tmp/` (cả cache npm); cài pa
 ---
 
 ## 10. Câu hỏi mở
+
+### Đã chốt (chủ dự án duyệt 2026-11-09)
+
+Cả 15 câu theo đề xuất mặc định trong bảng dưới, riêng:
+
+| Câu | Quyết định |
+|---|---|
+| Q2 | Duyệt **đúng 13 package ở §2.2, ghim chính xác** (không `^`). **Không thêm** ESLint, Pinia, axios hay package nào ngoài danh sách |
+| Q9 | Chấp nhận `localStorage`, **kèm điều kiện B12 (CSP, 0 vi phạm) phải đạt** |
+| Q10 | Chủ dự án tự dọn ổ C trước Bước 3a |
+
+Thêm ba chỉnh sửa: (a) CSP làm hỏng Leaflet / uPlot ở B12 thì DỪNG và báo, không tự nới (§6.1); (b) image Docker ghim tag version (§7.1); (c) `?redirect=` từ chối cả `/login` và `/register` (§4.5).
+
+### Danh sách câu hỏi và đề xuất mặc định
 
 Đánh dấu ★ là 5 câu quan trọng nhất.
 
