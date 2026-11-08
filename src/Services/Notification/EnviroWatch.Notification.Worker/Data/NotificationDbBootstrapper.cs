@@ -58,8 +58,15 @@ public static class NotificationDbBootstrapper
           CONSTRAINT ux_notifications_alert_user UNIQUE (rule_id, region_id, alert_since, user_id)
         );
 
-        CREATE INDEX IF NOT EXISTS ix_notifications_user_unread
-          ON notifications (user_id, created_at DESC) WHERE read_at IS NULL;
+        -- API đọc thông báo: keyset theo (created_at, id). Hai cột cùng hướng DESC để so sánh dòng đi thẳng vào index.
+        CREATE INDEX IF NOT EXISTS ix_notifications_user_created
+          ON notifications (user_id, created_at DESC, id DESC);
+
+        CREATE INDEX IF NOT EXISTS ix_notifications_user_unread_keyset
+          ON notifications (user_id, created_at DESC, id DESC) WHERE read_at IS NULL;
+
+        -- Bị ix_notifications_user_unread_keyset thay thế (cùng cột chính, thiếu tie-break id).
+        DROP INDEX IF EXISTS ix_notifications_user_unread;
 
         CREATE INDEX IF NOT EXISTS ix_notifications_subscription_rule
           ON notifications (subscription_id, rule_id, region_id);
