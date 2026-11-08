@@ -118,7 +118,8 @@ public class SnapshotPublishRunnerTests
         await UserAsync();
         _publisher.Hang = true;
 
-        var result = await Runner(timeout: TimeSpan.FromMilliseconds(50)).RunOnceAsync(default);
+        // WaitAsync: nếu PublishTimeout không còn tác dụng thì test ĐỎ sau 10 giây thay vì treo cả lượt chạy.
+        var result = await Runner(timeout: TimeSpan.FromMilliseconds(50)).RunOnceAsync(default).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.True(result.Failed);
         Assert.Equal(1, await _store.CountPendingAsync(default));

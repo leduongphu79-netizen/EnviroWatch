@@ -41,7 +41,7 @@ public class RecipientAllowlistTests
     }
 
     [Fact]
-    public void Domain_is_taken_after_the_last_at_sign()
+    public void Address_is_refused_when_an_allowed_domain_appears_only_before_a_foreign_one()
     {
         Assert.False(RecipientDomainPolicy.Parse("test.invalid").IsAllowed("a@test.invalid@evil.example"));
     }
