@@ -150,7 +150,7 @@ tools/
   publish-event.mjs              # publish thủ công event (RabbitMQ Management API + envelope MassTransit)
 src/
   BuildingBlocks/
-    EnviroWatch.Contracts/       # 3 event records + EnviroMetrics + RegionCatalog
+    EnviroWatch.Contracts/       # 4 event (kèm record phụ) + EnviroMetrics + RegionCatalog
     EnviroWatch.Common/          # Serilog, health check, exception middleware
   Gateway/
     EnviroWatch.Gateway/         # YARP, port 5000 — allowlist 21 route, JWT, rate limit, CORS, API key (introspect)
@@ -176,6 +176,7 @@ tests/
                                  # + bảng metric Environmental↔Alert/Ingestion (đơn vị, số lẻ, thứ tự)
                                  # + Identity↔Alert (bảng luật) / ↔Notification (quy tắc email, che email)
                                  # + Gateway↔Identity (quy tắc khóa ký, tham số JWT, ApiKeyFormat, đường introspect)
+                                 # + hình dạng / serializer event đồng bộ subscription, Identity↔Notification (cần Postgres)
 ```
 
 ## Port map (dev — host → container)
@@ -187,7 +188,7 @@ tests/
 | Environmental.Api    | 5002  | 8080      | time-series readings, REST `/api/v1/*` |
 | Ingestion.Worker     | —     | —         | poll external sources, publish      |
 | Alert.Worker         | —     | —         | consume → đánh giá → publish        |
-| Notification.Worker  | —     | —         | consume alert → gửi email + lưu     |
+| Notification.Worker  | —     | —         | consume alert → gửi email + lưu; consume snapshot subscription |
 | Postgres             | 5432  | 5432      | 4 database trong 1 container        |
 | RabbitMQ AMQP        | 5672  | 5672      |                                     |
 | RabbitMQ Mgmt UI     | 15672 | 15672     | user/pass mặc định `guest`/`guest`  |
@@ -238,7 +239,19 @@ public record CompositeAlertTriggered(
     Guid RegionId, Guid RuleId, string Severity,
     IReadOnlyList<CompositeAlertCondition> Conditions,
     string Advice, DateTimeOffset Timestamp);
+
+// Identity → Notification (cả nhóm đã đồng ý 2026-11-08). Luôn thay thế toàn bộ bản trước.
+public record UserSubscriptionsSnapshot(
+    Guid UserId, long Version, bool Active, string? Email, string? DisplayName,
+    IReadOnlyList<UserSubscriptionEntry> Subscriptions, DateTimeOffset Timestamp);
+
+public record UserSubscriptionEntry(
+    Guid RegionId, string MinSeverity, IReadOnlyList<Guid>? RuleIds);   // null = mọi luật; không bao giờ rỗng
 ```
+
+⚠️ **Quy tắc tương thích** (`docs/subscription-sync-design.md` §1.2): record đã công bố không đổi nghĩa / tên / kiểu; chỉ được thêm trường mà khi
+vắng mặt consumer hành xử an toàn (ví dụ `EmailVerified` vắng = chưa xác minh = không gửi); thay đổi phá vỡ thì tạo record mới có hậu tố (`...V2`) và
+phát song song. Sửa Contracts phải báo cả nhóm trước.
 
 ## RegionCatalog (danh mục region dùng chung)
 
@@ -293,6 +306,20 @@ dotnet restore
 dotnet build
 dotnet test
 ```
+
+Số test (đếm lại 2026-11-08, tất cả xanh; tổng **1443**):
+
+| Project | Số test | Cần chạy sẵn |
+|---|---|---|
+| `EnviroWatch.Identity.Api.Tests` | 389 | `postgres`, `rabbitmq` |
+| `EnviroWatch.Notification.Worker.Tests` | 217 | `postgres` |
+| `EnviroWatch.Gateway.Tests` | 283 | không |
+| `EnviroWatch.IntegrationTests` | 154 | `postgres` |
+| `EnviroWatch.Environmental.Api.Tests` | 226 | `postgres` |
+| `EnviroWatch.Alert.Worker.Tests` | 68 | `postgres`, `rabbitmq` |
+| `EnviroWatch.Ingestion.Worker.Tests` | 106 | không |
+
+Mọi test dùng database / vhost riêng và tự dọn, không chạm dữ liệu của service đang chạy.
 
 ## Alert Service (Phase 1 — đã xong)
 
@@ -376,16 +403,17 @@ Thiết kế + mọi quyết định đã chốt: `docs/ingestion-service-design
 
 Thiết kế + quyết định đã chốt: `docs/notification-service-design.md` (§13).
 
-- **Project test: `EnviroWatch.Notification.Worker.Tests`** — 113 test (SMTP giả `RecordingEmailSender`, MassTransit
-  test harness in-memory, 15 test trên Postgres thật). Cần `docker compose up -d postgres`; database riêng
-  `notification_test_<guid>` (DROP khi xong), **không** chạm `notification_db`, RabbitMQ hay MailHog.
+- **Project test: `EnviroWatch.Notification.Worker.Tests`** — 217 test (SMTP giả `RecordingEmailSender`, MassTransit
+  test harness in-memory, test trên Postgres thật, một tiến trình thật cho ca từ chối khởi động). Cần `docker compose up -d postgres`; database
+  riêng `notification_test_<guid>` (DROP khi xong), **không** chạm `notification_db`, RabbitMQ hay MailHog.
 - **Cấu trúc:** `Domain/` thuần (`AlertNoticeFactory` whitelist, `AlertKey`, `RecipientSelector`, `NotificationPlanner`,
   `EmailRenderer`, `DeliveryDispatcher`, `AlertNotificationService`, `RetrySweepRunner`, `InMemory/`), `Data/` (Npgsql trực
   tiếp + `NotificationDbBootstrapper`, `SubscriptionSeeder`), `Email/` (MailKit), `Messaging/` (queue `notification-alerts`),
   `Hosting/` (`RetrySweeperService`).
-- **Người nhận:** bảng `subscriptions` cục bộ (read model). Phase 1 seed 3 người demo **chỉ `@envirowatch.local`** từ
-  `Notification:Seed` (Alice: Hà Nội warning; Bao: Hà Nội critical; Chi: HCMC). Phase 2: tắt seed, thêm consumer event của
-  Identity — consumer cảnh báo không đổi.
+- **Người nhận:** bảng `subscriptions` cục bộ (read model), do `SubscriptionSnapshotConsumer` ghi từ event của Identity (`origin='identity'`,
+  xem mục Đồng bộ subscription). Consumer cảnh báo chỉ đọc qua `ISubscriptionSource`. **Seed mặc định tắt** (`Notification:Seed:Enabled=false`):
+  lúc khởi động `RetireAsync` đặt `enabled=false` cho mọi dòng `origin='seed'` (không xóa). 3 người demo **chỉ `@envirowatch.local`** vẫn nằm trong
+  `Notification:Seed`; bật lại bằng `NOTIFICATION_SEED_ENABLED=true` khi cần trình diễn không có Identity.
 - **Bảng luật đông cứng `Domain/AlertRuleDisplay.cs`** là bản sao của Alert (contract không có tên luật / advice luật đơn /
   comparator). ⚠️ **Đổi luật bên Alert thì phải đổi ở đây** — `AlertRuleTableCrossCheckTests` (IntegrationTests) đỏ nếu lệch.
 - **Chống trùng:** khóa = `(RuleId, RegionId, Timestamp)` (Alert gán `Timestamp = Since` của đợt), cắt micro giây;
@@ -397,10 +425,13 @@ Thiết kế + quyết định đã chốt: `docs/notification-service-design.md
 - **Rate limit:** cooldown 60 phút theo (người nhận, luật, vùng) → delivery `suppressed` + lý do trong `detail`; thông báo
   in-app vẫn tạo. **Không có mail "đã hết cảnh báo"** (contract không có `AlertResolved`).
 - **Email:** tiếng Anh, text + HTML (HtmlEncode), giờ UTC; `MimeMessageFactory` chặn địa chỉ người nhận không an toàn
-  (giữ cả sau khi nâng MailKit). Log chỉ có email đã che (`a***@domain`).
+  (giữ cả sau khi nâng MailKit) và domain ngoài allowlist (`Notification:Recipients:AllowedDomains`, xem mục Đồng bộ subscription). Log chỉ có email
+  đã che (`a***@domain`).
 - **Cấu hình (`.env` → compose):** `NOTIFICATION_EMAIL_COOLDOWN` (01:00:00), `NOTIFICATION_RETRY_SWEEP_INTERVAL` (00:05:00),
-  `NOTIFICATION_SEED_ENABLED` (true). Muốn đổi tạm khi test thì đặt biến môi trường của shell, không sửa `.env`.
-- **Publish thủ công:** `node tools/publish-event.mjs <alert|composite|measurement> …` (xem đầu file; `--repeat`, `--dry-run`).
+  `NOTIFICATION_SEED_ENABLED` (false), `NOTIFICATION_ALLOWED_EMAIL_DOMAINS`. Muốn đổi tạm khi test thì đặt biến môi trường của shell, không sửa `.env`.
+  Cấu hình sai → một dòng `FTL` nêu tên khóa + lý do, thoát mã 1.
+- **Publish thủ công:** `node tools/publish-event.mjs <alert|composite|measurement> …` (xem đầu file; `--repeat`, `--dry-run`). Khi environmental-api tắt,
+  dùng `alert|composite`, không dùng `measurement` (xem bài học ở mục Đồng bộ subscription).
 - **Đã chạy end-to-end** (Bước 3a–3c, 2026-11-05): mail đúng nội dung; publish trùng 4 lần → 1 mail; cùng luật trong 60 phút →
   `suppressed`; tắt MailHog → 6 lần thử → `_error` → bật lại → sweeper gửi đúng 1 lần (`sent/7`); MeasurementRecorded Hà Nội
   aqi=162 + humidity=92 → Alert raise 2 → Alice 2 mail, Bao/Chi 0; publish lại ×3 → không gì mới; hạ về bình thường →
@@ -416,7 +447,7 @@ Thiết kế + quyết định đã chốt: `docs/notification-service-design.md
 Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-api-design.md` (§13). Nguồn tham chiếu: `prototype/src/metrics.js`,
 `store.js`, `server.js`, `fires.js`, `adapters/simulated.js`.
 
-- **Project test: `EnviroWatch.Environmental.Api.Tests`** — 225 test (unit thuần, MassTransit harness in-memory,
+- **Project test: `EnviroWatch.Environmental.Api.Tests`** — 226 test (unit thuần, MassTransit harness in-memory,
   `WebApplicationFactory` ở môi trường `Production`, 25 test trên Postgres thật kèm `EXPLAIN`). Cần `docker compose up -d postgres`;
   database riêng `environmental_test_<guid>` (có sẵn `"SchemaMarkers"` như Phase 0), DROP khi xong; **không** chạm `environmental_db`
   hay RabbitMQ. `IntegrationTests` có thêm `MetricTableCrossCheckTests` (3 test).
@@ -475,16 +506,17 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-ap
 
 Thiết kế + quyết định đã chốt + kết quả: `docs/identity-api-design.md` (§18 quyết định, §19 kết quả Bước 2, §20 kết quả Bước 3).
 
-- **Project test: `EnviroWatch.Identity.Api.Tests`** — 322 test (294 Phase 1 + 28 `InternalIntrospectionTests`; unit thuần, `WebApplicationFactory` ở môi trường `Production`, BCrypt
-  thật, 22 test trong collection Postgres, tiến trình thật `EnviroWatch.Identity.Api.dll` cho CLI và khóa ký xấu). Cần
-  `docker compose up -d postgres`; database riêng `identity_test_<guid>` (có sẵn `"SchemaMarkers"`), DROP khi xong; **không** chạm
-  `identity_db` hay RabbitMQ. `IntegrationTests` có thêm `IdentityCrossCheckTests` (57 ca: bảng luật ↔ Alert, quy tắc email ↔
+- **Project test: `EnviroWatch.Identity.Api.Tests`** — 389 test (322 Phase 1 + 67 đồng bộ subscription; unit thuần, `WebApplicationFactory` ở môi trường `Production`, BCrypt
+  thật, test trong collection Postgres, tiến trình thật `EnviroWatch.Identity.Api.dll` cho CLI và khóa ký xấu, 6 test trên RabbitMQ thật). Cần
+  `docker compose up -d postgres rabbitmq`; database riêng `identity_test_<guid>` (có sẵn `"SchemaMarkers"`), DROP khi xong; vhost riêng
+  `envirowatch-test-<guid>`; **không** chạm `identity_db` hay vhost `/`. `IntegrationTests` có thêm `IdentityCrossCheckTests` (57 ca: bảng luật ↔ Alert, quy tắc email ↔
   `NotificationOptionsValidator.IsValidEmail`, `EmailMask` ↔ Notification). Thử đột biến: Tầng 1 34/35 đỏ (sống: M10 — danh sách
   placeholder chính xác, lớp phòng thủ dư, đã chấp nhận là đột biến tương đương, có chú thích trong `JwtOptions.cs`), Tầng 2 18/18 đỏ.
 - **Cấu trúc:** `Domain/` thuần (`Accounts/` email / mật khẩu / tên / throttle / `AccountService`; `Security/` hasher, token issuer,
   refresh token, `EmailMask`; `Subscriptions/`; `Rules/AlertRuleCatalog` — bản sao thứ ba của 11 luật; `ApiKeys/`; `Admin/`; `InMemory/`;
-  `Stores.cs`), `Data/` (Npgsql trực tiếp, `IdentityDbBootstrapper`, `AdminCli`), `Messaging/` (trống ở Phase 1), `Hosting/` (endpoint,
-  ProblemDetails, DTO, `Security/` BCrypt + JWT, `SchemaBootstrapService`, `MaintenanceService`, `NoStore`).
+  `Stores.cs`; `SubscriptionSync/` outbox + `SnapshotFactory` + `SnapshotPublishRunner`), `Data/` (Npgsql trực tiếp, `IdentityDbBootstrapper`, `AdminCli`,
+  `SubscriptionSyncCli`), `Messaging/` (`MassTransitSnapshotPublisher`), `Hosting/` (endpoint, ProblemDetails, DTO, `Security/` BCrypt + JWT,
+  `SchemaBootstrapService`, `MaintenanceService`, `SubscriptionSnapshotPublisherService`, `NoStore`).
 - **Bảng** (`IdentityDbBootstrapper`, `CREATE TABLE IF NOT EXISTS` vì `identity_db` đã có `SchemaMarkers`): `users` (email chuẩn hóa chữ
   thường + `UNIQUE` + `CHECK`), `subscriptions` (`UNIQUE(user_id, region_id)`, `rule_ids uuid[]` NULL = mọi luật — khớp Notification),
   `refresh_tokens` (chỉ SHA-256), `login_throttle` (khóa = SHA-256 email, kể cả email không tồn tại), `api_keys` (chỉ SHA-256 secret).
@@ -536,8 +568,8 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/identity-api-des
   - Sau 3b: dùng lại refresh token → access token đang giữ 401 ngay (kiểm trong container).
   - Dữ liệu thử chỉ `@test.invalid`, dọn bằng `DELETE` có điều kiện; `alert_db` / `environmental_db` / `notification_db` không đổi.
 - **TODO:**
-  - Phase 2: event đồng bộ subscription sang Notification (`UserSubscriptionsSnapshot` + `Version`, design §9) — **thay đổi Contracts, phải
-    báo cả nhóm trước**; xác minh email (design §10) trước khi nối; chuyển code kiểm JWT lên `EnviroWatch.Common`.
+  - ~~Phase 2: event đồng bộ subscription sang Notification~~ **đã xong** (mục Đồng bộ subscription; thay thế design §9).
+  - **BẮT BUỘC trước SMTP thật hoặc triển khai công khai:** xác minh email (design §10). Chuyển code kiểm JWT lên `EnviroWatch.Common`.
   - ~~Phase 3: Gateway kiểm JWT + rate limit theo IP + endpoint introspect API key~~ **đã xong** (mục Gateway).
 
 ## Gateway (Phase 1 — đã xong)
@@ -629,6 +661,73 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/gateway-design.m
   `last_used_at` / thống kê sử dụng API key (Identity Tầng 3); đo bộ nhớ limiter theo số phân vùng thật (nhiều IP); nếu Environmental bật JWT thì
   xem lại việc Gateway xóa `Authorization`.
 
+## Đồng bộ subscription Identity → Notification (Phase 2 — đã xong)
+
+Thiết kế + quyết định + kết quả: `docs/subscription-sync-design.md` (§12 quyết định, §13 kết quả Bước 2). Thay thế `docs/identity-api-design.md` §9.
+
+- **Snapshot theo người dùng:** mỗi người một event `UserSubscriptionsSnapshot` mang toàn bộ trạng thái đang hiệu lực, luôn thay thế bản trước. `Email` và
+  `DisplayName` là null khi danh sách rỗng (không cần thì không đưa lên bus). `RuleIds = null` = mọi luật.
+- **Outbox theo trạng thái (Identity):** không có bảng outbox. `users.version` tăng trong cùng giao dịch với mọi thay đổi liên quan; việc cần gửi là
+  `published_version < version` (index `ix_users_unpublished`). `SubscriptionSnapshotPublisherService` đọc user + subscription trong **một câu lệnh** (một
+  ảnh MVCC), publish rồi mới đánh dấu. API không bao giờ chạm bus. Lỗi broker: dừng lượt, lùi 1 s → gấp đôi → tối đa 60 s, không đánh dấu.
+- **`Mandatory = true` + publisher confirm:** RabbitMQ vứt bỏ âm thầm message không có binding mà vẫn xác nhận thành công. Có cờ này thì message không
+  route được ném `MassTransit.MessageReturnedException`, không đánh dấu, lượt sau thử lại, nên thứ tự khởi động Identity / Notification không quan trọng.
+- **Cổng Version (Notification):** bảng `subscription_sync_state(user_id, version)`; `INSERT ... ON CONFLICT ... WHERE version < EXCLUDED.version` là bước đầu của
+  một giao dịch (lỗi ở bước sau hoàn tác cả Version). Trùng hoặc cũ hơn thì không làm gì. Queue riêng **`notification-user-subscriptions`** (retry 1/5/15/30/60 s
+  chỉ cho lỗi DB, partition theo `UserId`).
+- **Read model không bao giờ `DELETE`:** dòng không còn trong snapshot được "về hưu" (`enabled=false`, email và tên rỗng), **giữ `id`**. `notifications.subscription_id`
+  là FK `NO ACTION` và cooldown tính theo `subscription.Id`, nên xóa rồi tạo lại sẽ lỗi FK hoặc né được cooldown. Cùng giao dịch hủy delivery `pending` / `failed`
+  của vùng không còn đăng ký (`abandoned`).
+- **Dữ liệu hỏng (consumer mỏng, log Warning đã làm sạch, không throw, §3.4):** bỏ cả snapshot khi `UserId` rỗng, `Version < 1`, quá số vùng, email sai mà có mục;
+  bỏ riêng mục khi vùng / mức lạ, trùng vùng, `RuleIds=[]`; Guid luật lạ chỉ bỏ Guid đó, rỗng sau lọc thì bỏ cả mục (`RecipientSelector` coi danh sách rỗng là MỌI
+  luật); `Active=false` kèm danh sách thì coi như rỗng.
+- **Allowlist domain ở cửa gửi (`MimeMessageFactory`, cả consumer lẫn sweeper):** rỗng = không gửi cho ai; `*` chỉ hợp lệ khi `Smtp:Host` là `mailhog` / `localhost`, SMTP
+  thật mà `*` thì từ chối khởi động. Ngoài danh sách → delivery `rejected`, thông báo in-app vẫn có.
+- **Cấu hình — chỉ tên, không có bí mật mới:**
+
+  | `.env` | Ánh xạ | Ghi chú |
+  |---|---|---|
+  | `IDENTITY_SUBSCRIPTION_SYNC_ENABLED` | `Identity__SubscriptionSync__Enabled` | mặc định bật |
+  | `IDENTITY_SUBSCRIPTION_SYNC_INTERVAL` | `Identity__SubscriptionSync__PollInterval` | mặc định 5 giây |
+  | — | `Identity:SubscriptionSync:BatchSize`, `PublishTimeout`, `MaxBackoff` | `appsettings.json`; 100 / 5 s = tối đa 20 user/giây |
+  | `NOTIFICATION_ALLOWED_EMAIL_DOMAINS` | `Notification__Recipients__AllowedDomains` | compose mặc định `*` (SMTP là MailHog); `appsettings.json` rỗng |
+  | `NOTIFICATION_SEED_ENABLED` | `Notification__Seed__Enabled` | mặc định `false` |
+
+- **CLI (chỉ cần DB, không cần khóa JWT, không chạm RabbitMQ):** `docker compose run --rm --no-deps identity-api --republish-subscriptions [--dry-run]`. **Tăng `version`** của
+  mọi user (đặt `published_version = 0` không đủ: Notification sẽ bỏ qua vì cùng Version); publisher của service đang chạy gửi theo giới hạn tốc độ. Thoát 0 / 1 (lỗi DB) / 2 (usage),
+  output không có email. Lần đầu triển khai không cần CLI.
+- **Phục hồi:** Notification mất hoặc lệch dữ liệu → chạy CLI. Message trong `..._error` → chạy CLI thay vì chuyển tay (message chứa email, **hỏi trước khi purge**). Khôi phục `identity_db` từ
+  bản sao lưu làm `version` thụt lùi nên Notification bỏ qua → `DELETE FROM subscription_sync_state` ở `notification_db` (chỉ bảng này) rồi chạy CLI.
+- **Thử đột biến:** 41 đột biến, 40 đỏ; N22 sống, là tương đương (`IsValidEmail` chặn địa chỉ nhiều `@` trước allowlist).
+- **Đã chạy end-to-end** (2026-11-08):
+  - 3a: Identity chạy trước khi có queue → `published_version` không tăng, Warning có số user chờ; bật Notification → queue tạo sau 3,5 s, đồng bộ xong sau 8,1 s (chủ yếu chờ khoảng lùi).
+    Seed `3 → 0` qua 2 lần restart. `*` + SMTP thật → mã 1, đúng một FTL. Rò rỉ log 0, có đối chứng.
+  - 3b (qua Gateway tới MailHog, vùng thử Đà Nẵng): `aqi=162` + `humidity=92` → người đăng ký warning 2 mail, người chỉ critical / khác vùng / không chọn vùng 0; phát lại ×3 không gì mới; xóa rồi tạo
+    lại giữ nguyên id, đợt mới trong 60 phút → 2 `suppressed`, 0 mail; về hưu → 0 mail, email và tên rỗng; vô hiệu hóa → 0 mail, bật lại → nhận lại cùng id; đổi tên → mail kế tiếp có tên mới.
+
+    | Độ trễ (ms, đo ở client, độ phân giải ≈ 300 ms) | Mẫu | Nhỏ nhất | Trung vị | Lớn nhất |
+    |---|---|---|---|---|
+    | PUT → dòng xuất hiện | 8 | 369 | 2419 | 5174 |
+    | Xóa → về hưu | 8 | 581 | 2010 | 4642 |
+    | Vô hiệu hóa → tắt hết | 5 | 541 | 3133 | 4935 |
+    | Bật lại → bật hết | 5 | 544 | 2107 | 4718 |
+
+  - 3c: RabbitMQ sập khoảng 2,5 phút → API vẫn 200, 2 dòng Warning; bật lại → số chờ về 0 sau **54,9 s** (chủ yếu chờ khoảng lùi), Notification có bản mới nhất. Notification tắt → queue giữ 4 message, bật lại
+    áp đúng bản cuối. Publish tay 11 message (bản cũ, trùng, rác theo §3.4): đúng từng ca, 0 retry, 0 Fault, không có `_error`. CLI với `BatchSize=5`: 14 user gửi theo đợt **5 / 5 / 4**, 12,3 s; xóa
+    `subscription_sync_state` của một user rồi chạy CLI → phục hồi, cùng id. Rò rỉ log 0, có đối chứng.
+  - Dữ liệu thử chỉ `@test.invalid`, dọn bằng `DELETE` có điều kiện; bốn database về đúng baseline (ngoại lệ: 3 dòng seed `enabled=false`).
+- **TODO:**
+  - **BẮT BUỘC trước SMTP thật hoặc triển khai công khai:** xác minh email (snapshot thêm `EmailVerified`, cần thêm route ở Gateway; thiết kế §7 phương án b).
+  - Liên kết hủy đăng ký trong mail khi Vue có trang quản lý.
+  - CI (`.github/workflows/ci.yml`) chạy `dotnet test` cả solution nhưng không khai báo `postgres` / `rabbitmq` nên có thể đỏ: thêm service hoặc phân nhóm test (Phase 3).
+  - Phase 3: health check riêng báo Degraded khi backlog tồn tại quá một ngưỡng thời gian.
+- **Bài học vận hành:**
+  - Khi environmental-api tắt, số đo tay vào queue durable `environmental-measurement-recorded` và tạo backlog (3b để lại 21 message). Dùng `tools/publish-event.mjs alert|composite`
+    thay vì `measurement`; hoặc peek (`ack_requeue_true`) xác nhận rồi mới purge đúng queue đó.
+  - Test chạy tiến trình thật hoặc host thật **phải** đặt DB và broker riêng hoặc trỏ vào đích không tồn tại, không bao giờ rơi về `appsettings.json`. Sự cố N17: đột biến tắt validator làm worker khởi
+    động thật trong test, chạy 60 s trên `notification_db` và vhost `/`, đổi 3 dòng seed và tạo queue. Nay `IdentityProcess`, `IdentityApiFactory`, `EnvironmentalApiFactory` và test tiến trình của Notification đều
+    trỏ đích không tồn tại, có test chứng minh.
+
 ## Giới hạn đã biết
 
 - **Alert chưa chặn số đo có timestamp tương lai** (Environmental chặn quá now + 5 phút); Ingestion luôn dùng thời điểm poll nên chỉ
@@ -662,9 +761,19 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/gateway-design.m
 - **Gateway — HTTP thuần ở dev:** cần TLS + HSTS ở production. CSP `default-src 'none'` sẽ chặn trang Swagger (Phase 3) — cần ngoại lệ.
   `AllowedHosts` dev là `*` (`GATEWAY_ALLOWED_HOSTS`); production phải liệt kê host.
 - **Test log + Serilog:** `UseSerilog` trong Common gán logger tĩnh `Log.Logger`; test kiểm log phải chạy trong collection không song song.
-- **Identity — chưa có event đồng bộ subscription sang Notification** (Phase 2, cần thêm vào Contracts, phải báo cả nhóm): đặt subscription ở
-  Identity chưa làm Notification gửi mail; Notification vẫn dùng 3 người seed. Chưa có xác minh email; đăng ký trùng trả 409 (dò được
-  email đã đăng ký).
+- **Identity — đăng ký trùng trả 409** (dò được email đã đăng ký).
+- **Đồng bộ subscription — nhất quán sau:** đổi subscription có hiệu lực sau tối đa khoảng 5 s + độ trễ queue; vô hiệu hóa tài khoản không có hiệu lực tức thì ở Notification. Khi Identity hoặc
+  RabbitMQ sập, cảnh báo vẫn gửi theo bản cũ.
+- **Chưa xác minh email:** ai cũng đăng ký được địa chỉ của người khác. Allowlist domain chỉ chặn mail ra ngoài danh sách, không phân biệt được người thật trong cùng domain; trần lý thuyết 110 mail/giờ/nạn
+  nhân (10 vùng × 11 luật, cooldown 60 phút). Với MailHog không có mail nào rời khỏi máy.
+- **`notification_deliveries.recipient` giữ email** làm nhật ký gửi, kể cả sau khi người dùng hủy hoặc bị khóa; chưa có retention.
+- **Email trong `notification-user-subscriptions_error`** (thân message) tồn tại cho tới khi được xóa.
+- **Giả mạo trên bus:** ai publish được vào broker thì thêm được người nhận; dev dùng `guest`, mọi service chung vhost `/`. Production: mỗi service một user RabbitMQ quyền tối thiểu.
+- **Khôi phục `identity_db` từ sao lưu** làm `version` thụt lùi; cần thao tác tay (mục Đồng bộ subscription, Phục hồi).
+- **Log `ERR` của MassTransit khi publish bị trả lại:** một dòng `S-FAULT` kèm stack trace mỗi lần thử lại (khoảng lùi tối đa 60 s), không có dữ liệu nhạy cảm. Cam kết "tối đa một Warning mỗi phút" chỉ áp cho log của service.
+- **`/health` của Identity không phản ánh bus:** vẫn `Healthy` khi RabbitMQ sập (đã thấy thật ở 3c). Hợp lý cho liveness; giám sát backlog bằng số user có `published_version < version`.
+- **Nhiều instance publisher** chỉ gửi trùng (Notification bỏ qua nhờ Version), không phân chia việc.
+- **Đồng bộ một chiều:** Vue chưa đọc được thông báo in-app; không có mail "đã hết cảnh báo" (không có `AlertResolved`).
 
 ## Lưu ý khi build Docker
 
@@ -676,15 +785,15 @@ build chết với `NETSDK1064: Package ... was not found`.
 ## Giai đoạn kế tiếp
 
 - ~~Alert: luật đơn + composite, publish 2 event tương ứng.~~ **đã xong (Phase 1)**
-- ~~Identity: đăng ký / đăng nhập, JWT, API key, subscription, ngưỡng.~~ **đã xong (Phase 1)** — Phase 2: event subscription sang
-  Notification (đổi Contracts, báo nhóm), xác minh email. (Introspect API key ở Gateway: **đã xong**.)
+- ~~Identity: đăng ký / đăng nhập, JWT, API key, subscription, ngưỡng.~~ **đã xong (Phase 1)**; event subscription sang Notification **đã xong (Phase 2)**. Còn lại: xác minh email
+  (bắt buộc trước SMTP thật). (Introspect API key ở Gateway: **đã xong**.)
 - ~~Ingestion: Open-Meteo + WAQI client + simulated fallback.~~ **đã xong (Phase 1)** — đang
   publish `MeasurementRecorded` và Alert Worker đã nhận/xử lý end-to-end.
 - ~~Environmental: lưu time-series + GET current/historical.~~ **đã xong (Phase 1)** — Phase 2: retention, JWT, `activeAlerts`
   (sau `AlertResolved`).
 - ~~Notification: template email, MailKit → MailHog, lưu lịch sử. Consume `AlertTriggered` +
-  `CompositeAlertTriggered`.~~ **đã xong (Phase 1)** — Phase 2: nguồn subscription từ Identity, API đọc `notifications`
-  cho Vue, (nếu thêm `AlertResolved` vào Contracts) mail hết cảnh báo.
+  `CompositeAlertTriggered`.~~ **đã xong (Phase 1)**; nguồn subscription từ Identity **đã xong (Phase 2)**. Còn lại: API đọc `notifications` cho Vue, (nếu thêm `AlertResolved` vào
+  Contracts) mail hết cảnh báo, liên kết hủy đăng ký trong mail.
 - ~~Gateway: JWT validation + rate limit middleware + introspect API key.~~ **đã xong (Phase 1)** — allowlist 21 route, CORS, header, API key
   (Tầng 2). Về sau: RS256, rate limit nhiều instance, TLS + HSTS, ngoại lệ CSP cho Swagger.
 - Frontend Vue 3 + Vite.
