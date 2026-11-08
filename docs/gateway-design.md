@@ -496,3 +496,74 @@ Compose cần thêm vào service `gateway` các biến `Jwt__SigningKey: ${JWT_S
 - Yêu cầu `ExposedHeaders` / 429 có ACAO khi limiter trả lỗi trước endpoint (thứ tự middleware).
 - IP mà Gateway thấy cho request từ host trên Docker Desktop Windows.
 - Dung lượng ổ C: tiêu tốn khi build image Gateway + Identity.
+
+## 14. Quyết định đã chốt (chủ dự án duyệt 2026-11-08, sau commit 2c054b0)
+
+Chỗ nào mục này khác thân tài liệu thì mục này thắng.
+
+| Câu | Quyết định |
+|---|---|
+| 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 15, 16, 17, 19, 20 | Theo mặc định §12. |
+| 7 | **Đổi con số** (vẫn trong cấu hình `Gateway:RateLimiting:*`): flood **1500**/phút/IP; auth-strict **20**/phút/IP; auth-token 30/phút/IP; data: ẩn danh **240**, user **600**, developer 1200 /phút; account 120/phút/user; introspect 20 lần trượt/phút/IP. Lý do: demo ở phòng lab chung một IP, và flood phải **cao hơn** hạn mức data cao nhất (có kiểm lúc khởi động). |
+| 14, 18 | **Đổi:** `.env.example` đặt `INTERNAL_API_KEY=` **rỗng** kèm lệnh sinh khóa trong chú thích, **không** placeholder (placeholder làm Identity không khởi động với người chưa sinh khóa). Rỗng = Tầng 2 tắt: endpoint introspect **không được map**, Gateway trả **503** cho request có `X-Api-Key`. Đặt nhưng yếu / trùng khóa JWT → vẫn **từ chối khởi động**. Compose thêm biến, **không** đổi cổng. |
+
+Bổ sung:
+
+- Khi số phân vùng rate limit chạm trần và chế độ "tràn" bật: ghi **đúng một** dòng Warning, tối đa **một lần / phút**. Có test.
+- CSP `default-src 'none'; frame-ancestors 'none'` **chỉ** áp cho route proxy API (không cho `/health`, `/`). Trang Swagger ở Phase 3 sẽ cần ngoại lệ (§13).
+- `AllowedHosts` cấu hình được: dev giữ `"*"`, production liệt kê host (§13 nếu chưa làm).
+- Bước 3 (sau này): kiểm luồng chức năng với hạn mức **nâng cao** qua biến môi trường của shell (không sửa `.env`), rồi kiểm 429 với giá trị
+  **mặc định**; báo rõ hai chế độ. Ghi IP quan sát được từ host.
+
+## 15. Kết quả Bước 2 — Tầng 1 (2026-11-08)
+
+**Test:** `EnviroWatch.Gateway.Tests` (project mới) **210/210**; `EnviroWatch.IntegrationTests` **95/95** (29 ca mới trong
+`GatewayIdentityCrossCheckTests`). Không mạng thật, không RabbitMQ, không Postgres, không Docker: đích giả qua `IForwarderHttpClientFactory`
+thay thế, IP client đặt bằng `IStartupFilter` chỉ có trong test, đồng hồ điều khiển cho JWT và bảng phân vùng.
+
+| File test | Nội dung chính |
+|---|---|
+| `RouteTableTests` | 24 cặp method + đường công khai → đúng đường nội bộ / query / cluster; 29 ca bị từ chối (đường lạ, `internal`, health service, method sai, `..` / `%2e%2e` / `%2F`, `TRACE`, `OPTIONS` không phải preflight) → 404 thân giống hệt, đích nhận 0; bảng route THẬT qua validator; 12 cách phá allowlist → từ chối khởi động; bất biến §3 |
+| `JwtValidationTests` | hợp lệ; hết hạn đúng biên skew (+15:29 qua, +15:30 401); `nbf`; thiếu `exp`; khóa khác (32/48/64 byte); iss/aud sai; `alg=none`; HS384; HS512 (khóa 64 byte riêng); header RS256; `typ` khác; thiếu `sub`/`role`; vai trò lạ / sai hoa thường; `sub` không phải Guid; sửa `role` giữ chữ ký; `Basic` / rỗng / hai header; thân 401 giống nhau mọi lý do |
+| `ConfigurationTests` | 9 khóa xấu (DI `IStartupValidator`, giá trị không có trong message); 17 cấu hình sai (origin `*` / có `/` / có đường dẫn, flood ≤ hạn mức khác, CIDR sai...); `appsettings*.json` không có khóa; Production không có origin; con số mặc định câu 7; **tiến trình thật** khóa xấu → mã 1, đúng một dòng, không stack trace |
+| `AuthorizationMatrixTests` | 12 route × 4 vai trò (401 / 403 / 200, đích nhận đúng số request); token sai trên route ẩn danh → 401; `/auth/*` bỏ qua token hết hạn |
+| `RateLimitTests` | 429 + `Retry-After` 1..60 + ProblemDetails, không chuyển tiếp; flood cho cả health / đường lạ; auth-strict / auth-token theo IP; data ẩn danh theo IP, user theo `sub` (không lẫn); account theo user; `X-Forwarded-For` / `Forwarded` / `X-Real-IP` / `X-Client-IP` giả không né được; IPv6 /64; IPv4-mapped; đặt lại sau cửa sổ (chờ thật 1,6 s); `KnownProxies`; loopback không được tin; phân vùng tràn; **một Warning / phút** khi đầy; dọn phân vùng rảnh; 150 000 mạng → đúng 100 000 phân vùng |
+| `CorsTests` | preflight origin dev (không credentials, Max-Age 600, đích nhận 0); 4 origin lạ không có header; `X-Api-Key` không được phép; `Expose-Headers`; 401 / 429 mang ACAO; preflight bị đếm vào flood và 429 của flood có ACAO; Production không origin nào |
+| `HeaderTests` | 15 header giả mạo không tới service (cả identity lẫn environmental); `X-Forwarded-For` ra = IP thật; `Authorization` tới identity, không tới environmental; `X-Request-Id` (7 ca); request id = `traceId`; phản hồi mất `Server` / `X-Powered-By` / `X-Internal-*`, có `nosniff` / `Referrer-Policy` / `X-Frame-Options`; CSP chỉ ở route proxy; lỗi Gateway `no-store`; hình dạng credential (cả hai → 400, hai `X-Api-Key` → 400, key trên route Identity → 401, Tầng 2 tắt → 503) |
+| `ResilienceTests` | đích từ chối kết nối → 502 sạch; đích chậm → 504 sau `ActivityTimeout`; body 32 KB qua / 32 KB + 1 → 413 không chuyển tiếp; lỗi của service chuyển nguyên; health sống khi đích sập |
+| `LeakTests` | pipeline Serilog THẬT: 0 lần khóa ký / JWT (`eyJ`, `Bearer `) / API key / mật khẩu / cookie / query / IP đầy đủ; đối chứng dương (log truy cập có mặt) và **đối chứng âm**: bật lại log Information của YARP + Microsoft thì query string LỌT (phép đếm bắt được) |
+
+**Đã kiểm được trong số "chưa kiểm chứng" ở §13:**
+- `X-Forwarded-*` của client: Gateway **xóa ngay ở cửa** (sau ForwardedHeaders nếu bật), nên chế độ mặc định Set / Append của YARP không còn quan trọng;
+  test khẳng định service nhận đúng IP thật. YARP **có** thêm `X-Forwarded-Host` = Host gốc (giá trị giả của client không tới service).
+- .NET 10: `ForwardedHeadersOptions.KnownIPNetworks` (kiểu `System.Net.IPNetwork`) là API dùng được; loopback mặc định bị xóa — có test.
+- `ActivityTimeout` của YARP **có** tác dụng với đích giả (504 sau ~1 s).
+- Thứ tự middleware: 401 và 429 (cả L1 lẫn L3) đều mang `Access-Control-Allow-Origin`.
+- Bộ nhớ bảng phân vùng: 100 000 mục < 50 MB (đo thô bằng `GC.GetTotalMemory`, không phải bảo đảm). Chưa đo bộ nhớ của limiter framework.
+- **Chưa kiểm được trong test (để Bước 3):** Kestrel chuẩn hóa `..` / `%2e` (TestServer và `HttpClient` tự chuẩn hóa trước khi gửi; allowlist không
+  phụ thuộc vào điều này — biến route `.` / `..` còn bị chặn riêng); giới hạn body **chunked** (TestServer không áp `MaxRequestBodySize` của Kestrel);
+  IP quan sát được từ host trên Docker Desktop.
+
+**Phát hiện / khác thiết kế:**
+- `Vary: Origin`: framework CORS **không** tự thêm khi chỉ có một origin (§5 viết sai). Không ảnh hưởng an toàn (trình duyệt vẫn kiểm ACAO); ghi lại.
+- `UseSerilog` (Common) mặc định gán logger tĩnh `Log.Logger`: nhiều host test chạy song song làm log của host này chảy vào sink của host khác (đã
+  thấy thật). Production một host / tiến trình nên không bị. `LeakTests` chạy trong collection không song song. Không sửa Common.
+- Lỗi do Gateway sinh có mã `invalid-credential-headers` (400, hai `X-Api-Key`) — thêm so với danh sách §7.
+- `AllowedHosts`: cấu hình được qua `GATEWAY_ALLOWED_HOSTS` → `AllowedHosts` (compose), mặc định `*`.
+- CSP chỉ áp cho route proxy API; **trang Swagger (Phase 3) sẽ cần ngoại lệ** (CSP `default-src 'none'` chặn script / style).
+
+**Thử đột biến Tầng 1** (script tạm `.tmp/mutate_tier1.py`: sửa → chạy toàn bộ `EnviroWatch.Gateway.Tests` → khôi phục → kiểm SHA-256 mọi file
+nguồn Gateway / test / IntegrationTests sau MỖI đột biến): **46/48 đỏ**.
+
+| # | Đột biến | Kết quả |
+|---|---|---|
+| M1–M8 | bỏ `ValidateAudience` / `ValidateIssuer`; hạn luôn đúng; cho thiếu `exp`; skew 5 phút; mở HS384/HS512; `RequireSignedTokens=false`; bỏ đòi `role` | đỏ (M7 ban đầu SỐNG → thêm `Token_with_its_signature_stripped_is_rejected`: header HS256 + chữ ký bị cắt, chỉ `RequireSignedTokens` chặn → đỏ) |
+| M9–M11 | bỏ kiểm độ dài khóa / từ khóa placeholder / số giá trị byte | đỏ |
+| M12–M17 | validator cho catch-all / bỏ `Methods` / bỏ bất biến §3; route thật thành catch-all; route admin → `gateway-user`; policy developer bỏ role | đỏ |
+| M18–M24 | bỏ phân vùng IP (L3, L1) / user; tin `X-Forwarded-For` mọi nguồn; giữ proxy loopback mặc định; không xóa `X-User-`/`X-Internal-`; không xóa `X-Forwarded-*` client | đỏ |
+| M25–M31 | `Authorization` sang environmental; CORS `AllowAnyOrigin`; CORS cho `X-Api-Key`; bỏ `Retry-After`; log đường + query; log IP đầy đủ; YARP log Information | đỏ |
+| M32–M42, M44, M46–M48 | lỗi upstream trả exception; bỏ 400 hai credential; token sai trên route ẩn danh → ẩn danh; Tầng 2 tắt → cho qua; bỏ chặn biến route `.`/`..`; bỏ giới hạn body; CSP mọi phản hồi; bỏ trần phân vùng; IPv6 /128; nhận mọi `X-Request-Id`; bỏ kiểm flood > hạn mức khác; cảnh báo tràn mỗi lần; không xóa `Server` ở cả hai lớp; flood guard sau CORS; catch-all chuyển tiếp thay 404 | đỏ (M36 ban đầu SỐNG: `HttpClient` tự rút gọn `..` nên chưa ca nào đưa được biến route `..` tới Gateway → thêm `Raw_dot_segment_route_values_are_404_and_never_forwarded` gửi đường thô qua `TestServer.SendAsync` → đỏ) |
+| **M43** | bỏ `origin.Contains('*')` | **sống — tương đương:** `"*"` và `http://*.example.org` vẫn bị `Uri.TryCreate` (host không hợp lệ) loại. Giữ như lớp phòng thủ dư |
+| **M45** | chỉ bỏ xóa `Server` ở `SecurityHeadersMiddleware` | **sống — lớp dư có chủ đích:** transform YARP vẫn xóa; M46 (bỏ cả hai lớp) đỏ |
+
+Ổ C: 7,4 GB trước khi thêm project test → 7,8 GB sau Tầng 1 (dao động do hệ thống; bin/obj của Gateway.Tests không đáng kể). Chưa build Docker.
