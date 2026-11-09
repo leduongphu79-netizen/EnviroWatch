@@ -1438,7 +1438,7 @@ Mẫu: JWT, refresh token, API key đầy đủ, email `@test.invalid`, mật kh
 | 3 | `fetch('/')` trong spec hiệu năng bị `connect-src` chặn: đúng CSP, lỗi của spec, đã sửa | Lỗi spec |
 | 4 | Selector `getByLabel('Region')` trùng vùng `aria-labelledby` | Lỗi spec, đã sửa |
 | 5 | Dữ liệu `readings` chỉ một giờ nên biểu đồ thật và bảng chỉ có một mốc | Giới hạn dữ liệu |
-| 6 | Bấm "Load more" trong lúc danh sách đang tải lại làm **hủy** lần tải đó: `loadMore` gọi `freshSignal()` hủy `loadFirst`, và nút không bị khóa khi `loading`. Danh sách cũ ở lại, trang sau được nối vào. Chrome gặp ở `c01` sau read-all: 28 dòng = 20 dòng cũ (19 chưa đọc) + 8 dòng trang sau, DB 29 dòng, 1 chưa đọc | **Lỗi thật nhỏ, có từ trước, chưa sửa** (ngoài phạm vi); suy từ đọc mã và khớp số đo, chưa tái hiện tất định. Chỉ xảy ra trong khoảng thời gian một lần tải lại. Hướng sửa: khóa nút khi `loading` |
+| 6 | Bấm "Load more" trong lúc danh sách đang tải lại làm **hủy** lần tải đó: `loadMore` gọi `freshSignal()` hủy `loadFirst`, và nút không bị khóa khi `loading`. Danh sách cũ ở lại, trang sau được nối vào. Chrome gặp ở `c01` sau read-all: 28 dòng = 20 dòng cũ (19 chưa đọc) + 8 dòng trang sau, DB 29 dòng, 1 chưa đọc | **Lỗi thật nhỏ, có từ trước, đã sửa** (§17.11); tái hiện tất định bằng test đỏ |
 
 ### 17.8 Dọn và trạng thái cuối
 
@@ -1489,3 +1489,29 @@ Chrome trượt `c01` ở lần chạy đầu sau khi sửa, tại bước read-
 **Rò rỉ log** (đếm trong container, đối chứng dương tăng đúng 1 mỗi mẫu, gồm cursor): `frontend` 423 dòng, `gateway` 394, `identity-api` 1022, `notification-worker` 538; mọi mẫu 0.
 
 **Dọn:** xóa có điều kiện `users` 14 (cascade `subscriptions` 10, `refresh_tokens` 20), `notifications` / `notification_deliveries` 763 / 763, `notification_db.subscriptions` 10, `subscription_sync_state` 14, MailHog 20 mail theo ID. `diff` với baseline: **không khác**, `notification-alerts_error` vẫn 1. Gateway về mặc định rồi dừng; chỉ còn `postgres` và `frontend`. Ổ C 6,984 GB trước, 6,979 GB sau.
+
+### 17.11 Sửa lỗi "Load more" hủy lần tải lại (2026-11-09)
+
+**Cơ chế** (dòng 6 của §17.7): `loadMore` gọi `freshSignal()` nên hủy `loadFirst` đang chạy; khối `finally` của `loadFirst` bỏ qua khi đã hủy nên `loading` còn kẹt ở `true`.
+
+**Thay đổi** (`5bf8127`): nút "Load more" có `disabled` và `aria-busy` theo `loading || loadingMore`; `loadMore` tự bỏ qua khi `loading`, để cú bấm đã nằm trong hàng đợi cũng không hủy được lần tải. Lần tải đang chạy không bao giờ bị bỏ. Chặn 429 vẫn khóa nút nhưng không báo `aria-busy`.
+
+**Test:** viết đỏ trước (10 test đỏ, đúng lý do), sửa xong 799 test xanh (trước đó 789), typecheck sạch. Ca: bình thường; khóa và mở khi tải lại do bộ lọc / do read-all; bấm trong lúc tải lại không hủy (hai nguyên nhân); gọi thẳng `loadMore` lúc đang tải; mở khóa sau lỗi 502 và vẫn tải được trang sau; hai lần tải lại chồng nhau; khóa khi đang tải trang của chính nó; 429.
+
+**Thử đột biến:** 13/13 đỏ, SHA-256 của 2 file khôi phục khớp: bỏ khóa ở nút, bỏ khóa trong `loadMore`, bỏ cả hai lớp, khóa sai điều kiện (4 biến thể: `&&`, chỉ `loading`, chỉ `loadingMore`, phủ định), bỏ khóa khi 429, không mở khóa sau lỗi, bỏ `aria-busy`, `aria-busy` tính cả 429, cố định `true`, chỉ theo `loadingMore`.
+
+**Kết quả với stack thật** (image frontend build lại, hạn mức Gateway nâng qua biến shell):
+
+| Spec | Edge | Chrome |
+|---|---|---|
+| `c01` | **Đạt**, 333,8 s | **Đạt**, 332,6 s |
+| `c01`: so từng dòng UI ↔ DB (ban đầu / sau đánh dấu một / sau read-all) | 27/27, 27/27, 29/29; 0 lệch | giống |
+| `c01`: chưa đọc sau read-all, UI / DB | 1 / 1 | 1 / 1 (lần trước 19 / 1) |
+| `c01`: huy hiệu hai tab (alert / composite) | 56,1 / 59,9 s | 55,4 / 60,0 s |
+| `c03`: `unread-count` 1 → 2; huy hiệu 2; nút 1; danh sách 1 dòng; DB 2 dòng | **Đạt**, 65,9 s | **Đạt**, 63,6 s |
+
+**Rò rỉ log** (đếm trong container, trước khi tạo lại, đối chứng dương tăng đúng 1 mỗi mẫu, gồm cursor): `frontend` 172 dòng, `gateway` 147, `identity-api` 1052, `notification-worker` 621; mọi mẫu 0.
+
+**Dọn:** xóa có điều kiện `users` 4 (kèm `subscriptions` 4, `refresh_tokens` 6, không tài khoản thử nào là admin), `notifications` / `notification_deliveries` 128 / 128, `notification_db.subscriptions` 4, `subscription_sync_state` 4, MailHog 7 mail theo ID. `diff` với baseline: **không khác**, `notification-alerts_error` vẫn 1. Gateway về mặc định (`Account=120`) rồi dừng; chỉ còn `postgres` và `frontend`. Ổ C 7,588 GB trước build, 7,588 GB sau build, 7,453 GB lúc kết thúc.
+
+**Ghi nhận, chưa xử lý:** `gateway` thoát mã **139** ở lần dừng ngay sau khi tạo lại để trả hạn mức về mặc định; ba service còn lại mã 0. Nguyên nhân thấy trong log: SIGTERM đến 1,2 s sau khi khởi động, đúng lúc Kestrel đang bind cổng, `TaskCanceledException` lọt ra `app.Run()`. Không phải lỗi khi đang chạy. Đã đưa vào `docs/system-test-plan.md` (R11).
