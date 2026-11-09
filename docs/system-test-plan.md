@@ -307,15 +307,21 @@ Chỉ kiểm nếu có mạng. WAQI là tùy chọn: kiểm set / not-set **tron
 - Firefox, Safari; mất mạng thật giữa trình duyệt và Gateway (d3 chỉ dừng container).
 - R5 nói trên.
 
-### 4.4 Câu hỏi mở (mỗi câu có đề xuất mặc định)
+### 4.4 Đã chốt (chủ dự án, 2026-11-09)
 
-1. **Dừng stack chính trong suốt đợt kiểm (phương án A)?** Mặc định: **có**.
-2. **Cho phép ngoại lệ quy tắc 11: xóa volume của riêng project test** (`envirowatch-st_postgres-data` + volume ẩn danh, qua `.tmp/st.sh` có cờ riêng)? Cần cho 3 lượt a1 trên volume sạch. Mặc định: **có, chỉ project `envirowatch-st`, in tên + dung lượng trước khi xóa**. Nếu không: mỗi lượt dùng một project mới (`-st1`, `-st2`, `-st3`), tốn thêm khoảng 500 MB, volume để lại cho chủ dự án tự xóa.
-3. **Build lại 3 image cũ hơn HEAD với tên `envirowatch-st-*`?** Mặc định: **có** (dự toán ≤ 500 MB, không đè image chính).
-4. **Thêm spec `frontend/e2e/s*.spec.ts` và biến `E2E_PG_CONTAINER` trong `support.ts`** (commit riêng)? Mặc định: **có**, giá trị mặc định giữ nguyên hành vi spec cũ.
-5. **Khi kịch bản phát hiện lỗi (H1–H4, R4): dừng báo cáo, hay sửa luôn?** Mặc định: **dừng, báo bằng chứng, chờ quyết**; không sửa trong đợt kiểm.
-6. **R5 (mất `AlertTriggered` khi publish lỗi sau khi đã ghi DB):** có đưa vào phạm vi sửa sau đợt này không? Mặc định: **ghi vào giới hạn đã biết**, quyết sau.
-7. **Trình duyệt:** Mặc định: b1–b4 và d3 trên **Edge và Chrome**; các ca khác chỉ Edge.
-8. **Có chạy f (Live) không?** Mặc định: **có, một chu kỳ**, bỏ qua kèm lý do nếu không có mạng.
-9. **Ngưỡng đặt trước** (a1.1 120 s, b7 15 s, d1.2 60 s, d2.2 30 s) là ước lượng rộng vì chưa từng đo. Mặc định: **giữ nguyên, không nới sau khi thấy số**; trượt thì báo.
-10. **Giữ log / kết quả Playwright trong `.tmp/` sau khi xong để đối chiếu?** Mặc định: **giữ tới khi chủ dự án duyệt báo cáo**, rồi dọn đúng file đã tạo.
+1. **Stack chính dừng trong suốt đợt kiểm (phương án A): có.** Trước khi bật project test, dừng **toàn bộ** container chính (kể cả `postgres` và `frontend`, vì trùng cổng 5432 / 5173) theo đúng thứ tự dừng sạch. Sau khi xong, bật lại đúng trạng thái ban đầu (chỉ `postgres` + `frontend` chính chạy) bằng `docker start`, không `compose up`.
+2. **Xóa volume test: có, nhưng HẸP.** Chỉ xóa đúng tên volume của project `envirowatch-st` bằng `docker volume rm <tên chính xác>`, sau khi in tên + dung lượng. Cấm `docker volume prune`. Cấm `down -v` trên project chính. Script bọc từ chối `-v` nếu tên project khác `envirowatch-st`.
+3. **Build lại 3 image với tên `envirowatch-st-*`: có.**
+4. **Spec `s*.spec.ts` và `E2E_PG_CONTAINER`: có**, commit riêng, mặc định giữ hành vi cũ.
+5. **Phát hiện lỗi: dừng báo, KHÔNG sửa mã**, vẫn chạy tiếp các kiểm tra độc lập, trừ khi lỗi làm vô hiệu các bước sau (ví dụ a1.2 trượt thì dừng hẳn).
+6. **R5: ghi vào giới hạn đã biết.**
+7. **Trình duyệt:** Edge + Chrome cho b1–b4 và d3, còn lại Edge.
+8. **f (Live): có**, một chu kỳ nếu có mạng; không có thì ghi lý do; không đọc `.env` tìm khóa.
+9. **Ngưỡng: giữ, không nới sau khi thấy số.**
+10. **Giữ log trong `.tmp/`** tới khi chủ dự án duyệt.
+
+**Bổ sung khi duyệt:**
+
+- **d1:** nếu `ingestion-worker` thoát khi được bật lúc broker sập, ghi đó là phát hiện, rồi dùng cách khác: bật worker (có kịch bản) **sau** khi broker về, và chỉ đổi subscription trong lúc broker sập. Báo rõ đã dùng cách nào.
+- **R6:** theo dõi `docker stats` mỗi 5 s; `OOMKilled` hoặc bộ nhớ > 90 % thì DỪNG đợt kiểm.
+- **Ổ C:** đo trước và sau mỗi bước; dưới 5,5 GB tạm dừng và báo; dưới 5 GB DỪNG.
