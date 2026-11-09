@@ -7,7 +7,10 @@ export const PAGE_SIZE = 20;
 
 const isCode = (error: unknown, code: string) => error instanceof ApiError && error.code === code;
 
-export function useInbox(onFailure: (error: unknown) => void) {
+/** Nguon loi cua viec tai danh sach (trang dau va "Load more"); loi cua thao tac khong mang nguon. */
+export const INBOX_LIST = 'inbox-list';
+
+export function useInbox(onFailure: (error: unknown, source?: string) => void, onLoaded: (source: string) => void = () => undefined) {
   const { notifications, unread, poller } = useServices();
   const items = shallowRef<NotificationItem[]>([]);
   const nextCursor = ref<string | null>(null);
@@ -40,10 +43,11 @@ export function useInbox(onFailure: (error: unknown) => void) {
         }
 
         newCount.value = 0;
+        onLoaded(INBOX_LIST);
       }
     } catch (error) {
       if (!signal.aborted) {
-        onFailure(error);
+        onFailure(error, INBOX_LIST);
       }
     } finally {
       if (!signal.aborted) {
@@ -65,6 +69,7 @@ export function useInbox(onFailure: (error: unknown) => void) {
       if (!signal.aborted) {
         items.value = [...items.value, ...page.items];
         nextCursor.value = page.nextCursor;
+        onLoaded(INBOX_LIST);
       }
     } catch (error) {
       if (signal.aborted) {
@@ -74,7 +79,7 @@ export function useInbox(onFailure: (error: unknown) => void) {
       if (isCode(error, 'invalid-cursor')) {
         await loadFirst();
       } else {
-        onFailure(error);
+        onFailure(error, INBOX_LIST);
       }
     } finally {
       loadingMore.value = false;

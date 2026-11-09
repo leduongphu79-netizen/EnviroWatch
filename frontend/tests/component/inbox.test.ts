@@ -370,6 +370,209 @@ describe('Load more while the list is loading', () => {
   });
 });
 
+describe('errors from loading the list', () => {
+  const alerts = (wrapper: ReturnType<typeof mount>) => wrapper.findAll('[role="alert"]');
+  const page = (next: string | null, ...ids: number[]): Response => jsonResponse({ items: ids.map(id => item(id)), nextCursor: next });
+  const down = () => problem('upstream-unavailable', 502);
+  const slow = () => problem('upstream-timeout', 504);
+  const filter = (wrapper: ReturnType<typeof mount>, on: boolean) => wrapper.find('input[type="checkbox"]').setValue(on);
+
+  /** Moi lan tai danh sach lay mot phan hoi theo thu tu; `null` thi cho test tu tra loi. */
+  function scripted(script: Array<(() => Response) | null>, over: Api = {}) {
+    const held: Array<(r: Response) => void> = [];
+    let n = 0;
+    const others = api(over);
+    const handler: Handler = (path, init) => {
+      if (!path.startsWith('/api/notifications?')) {
+        return others(path, init);
+      }
+
+      const next = script[n++] ?? null;
+      return next === null ? new Promise<Response>(resolve => held.push(resolve)) : next();
+    };
+    return { held, handler };
+  }
+
+  it('disappears once the list loads again', async () => {
+    const { handler } = scripted([() => page(null, 1), down, () => page(null, 2)]);
+    const { wrapper } = await mountView(handler);
+    await filter(wrapper, true);
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(1);
+
+    await filter(wrapper, false);
+    await flushPromises();
+
+    expect(alerts(wrapper)).toHaveLength(0);
+    expect(wrapper.find('h2').text()).toBe('Alert 2');
+    wrapper.unmount();
+  });
+
+  it('a failed Load more also disappears after the list loads again', async () => {
+    const { handler } = scripted([() => page('c', 1), down, () => page(null, 2)]);
+    const { wrapper } = await mountView(handler);
+    await button(wrapper, 'Load more')!.trigger('click');
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(1);
+
+    await filter(wrapper, true);
+    await flushPromises();
+
+    expect(alerts(wrapper)).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it('a successful Load more clears an earlier load error', async () => {
+    const { handler } = scripted([() => page('c', 1), down, () => page(null, 2)]);
+    const { wrapper } = await mountView(handler);
+    await button(wrapper, 'Load more')!.trigger('click');
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(1);
+
+    await button(wrapper, 'Load more')!.trigger('click');
+    await flushPromises();
+
+    expect(alerts(wrapper)).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it('stays visible while the next load is running, without flickering', async () => {
+    const { held, handler } = scripted([() => page(null, 1), down, null]);
+    const { wrapper } = await mountView(handler);
+    await filter(wrapper, true);
+    await flushPromises();
+
+    await filter(wrapper, false);
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(1);
+
+    held[0]!(page(null, 2));
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it('a new failure replaces the old message directly', async () => {
+    const { handler } = scripted([() => page(null, 1), down, slow]);
+    const { wrapper } = await mountView(handler);
+    await filter(wrapper, true);
+    await flushPromises();
+    expect(alerts(wrapper)[0]!.text()).toContain('not reachable');
+
+    await filter(wrapper, false);
+    await flushPromises();
+
+    expect(alerts(wrapper)).toHaveLength(1);
+    expect(alerts(wrapper)[0]!.text()).toContain('took too long');
+    wrapper.unmount();
+  });
+
+  it('the success of a replaced load does not clear it', async () => {
+    const { held, handler } = scripted([() => page(null, 1), down, null, null]);
+    const { wrapper } = await mountView(handler);
+    await filter(wrapper, true);
+    await flushPromises();
+    await filter(wrapper, false);
+    await flushPromises();
+    await filter(wrapper, true);
+    await flushPromises();
+
+    held[0]!(page(null, 2));
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(1);
+
+    held[1]!(page(null, 3));
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it('a failed mark as read stays when the list loads again', async () => {
+    const { handler } = scripted([() => page(null, 1), () => page(null, 1)], { read: slow });
+    const { wrapper } = await mountView(handler);
+    await button(wrapper, 'Mark as read')!.trigger('click');
+    await flushPromises();
+    expect(alerts(wrapper)[0]!.text()).toContain('took too long');
+
+    await filter(wrapper, true);
+    await flushPromises();
+
+    expect(alerts(wrapper)).toHaveLength(1);
+    expect(alerts(wrapper)[0]!.text()).toContain('took too long');
+    wrapper.unmount();
+  });
+
+  it('a failed mark all as read stays when the list loads again', async () => {
+    const { handler } = scripted([() => page(null, 1), () => page(null, 1)], { readAll: slow });
+    const { wrapper } = await mountView(handler);
+    await button(wrapper, 'Mark all as read')!.trigger('click');
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(1);
+
+    await filter(wrapper, true);
+    await flushPromises();
+
+    expect(alerts(wrapper)[0]!.text()).toContain('took too long');
+    wrapper.unmount();
+  });
+
+  it('a failed action stays when the unread poll succeeds', async () => {
+    const counts = (calls: Call[]) => calls.filter(c => c.path.includes('/unread-count'));
+    const t = makeServices(api({ read: slow, unread: () => 1 }));
+    t.signIn();
+    t.world.storage.tab().setItem('ew.unread.lastPollAt', String(t.world.clock.now()));
+    wireUnreadPolling(t.services);
+    await flush();
+    await flushPromises();
+    const router = createAppRouter(createMemoryHistory(), () => t.services.store.read(), routes);
+    const wrapper = mount(NotificationsView, { attachTo: document.body, global: { plugins: [router], provide: { [ServicesKey as symbol]: t.services } } });
+    await flushPromises();
+    await button(wrapper, 'Mark as read')!.trigger('click');
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(1);
+    const before = counts(t.calls).length;
+
+    await t.world.clock.advance(60_000);
+    await flushPromises();
+
+    expect(counts(t.calls).length).toBeGreaterThan(before);
+    expect(alerts(wrapper)).toHaveLength(1);
+    t.services.poller.stop();
+    wrapper.unmount();
+  });
+
+  it('a list error that replaced an action error goes on the next success', async () => {
+    const { handler } = scripted([() => page(null, 1), down, () => page(null, 1)], { read: slow });
+    const { wrapper } = await mountView(handler);
+    await button(wrapper, 'Mark as read')!.trigger('click');
+    await flushPromises();
+
+    await filter(wrapper, true);
+    await flushPromises();
+    expect(alerts(wrapper)[0]!.text()).toContain('not reachable');
+
+    await filter(wrapper, false);
+    await flushPromises();
+
+    expect(alerts(wrapper)).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it('a rate limit notice stays when the list loads', async () => {
+    const { handler } = scripted([() => page(null, 1), () => page(null, 1)], { readAll: () => problem('too-many-requests', 429, { 'Retry-After': '60' }) });
+    const { wrapper } = await mountView(handler);
+    await button(wrapper, 'Mark all as read')!.trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Try again in 60 s.');
+
+    await filter(wrapper, true);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Try again in 60 s.');
+    wrapper.unmount();
+  });
+});
+
 describe('marking as read', () => {
   it('marks one by id, updates it in place and lowers the count', async () => {
     const { wrapper, calls, services } = await mountView(api({ pages: () => ({ items: [item(1, { id: notification.id })], nextCursor: null }) }));

@@ -13,13 +13,24 @@ export function useFeedback(clock: Clock) {
   const notice = shallowRef<{ message: string; seconds: number } | null>(null);
   const { remaining, start } = useCountdown(clock);
   const blocked = computed(() => remaining.value > 0);
+  /** Nguon cua loi dang hien; `null` la loi cua mot thao tac, khong lan tai nao xoa duoc (frontend-design §17.12). */
+  let problemSource: string | null = null;
 
   function clear(): void {
     problem.value = null;
     notice.value = null;
+    problemSource = null;
   }
 
-  function report(error: unknown): void {
+  /** Lan tai cua `source` da thanh cong: chi xoa loi cua dung nguon do, khong dung toi thong bao 429. */
+  function resolve(source: string): void {
+    if (problemSource === source) {
+      problem.value = null;
+      problemSource = null;
+    }
+  }
+
+  function report(error: unknown, source?: string): void {
     clear();
     if (error instanceof SessionEndedError) {
       // Dieu huong da lo o sessionNavigation.
@@ -33,8 +44,9 @@ export function useFeedback(clock: Clock) {
       start(seconds);
     } else {
       problem.value = apiError;
+      problemSource = source ?? null;
     }
   }
 
-  return { problem, notice, remaining, blocked, clear, report };
+  return { problem, notice, remaining, blocked, clear, report, resolve };
 }

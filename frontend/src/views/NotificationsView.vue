@@ -10,7 +10,10 @@ import { formatDateTime } from '../data/format';
 
 const { clock } = useServices();
 const feedback = useFeedback(clock);
-const { items, nextCursor, unreadOnly, loading, loadingMore, newCount, loadFirst, loadMore, markRead, markAllRead } = useInbox(error => feedback.report(error));
+const { items, nextCursor, unreadOnly, loading, loadingMore, newCount, loadFirst, loadMore, markRead, markAllRead } = useInbox(
+  (error, source) => feedback.report(error, source),
+  source => feedback.resolve(source),
+);
 
 onMounted(() => void loadFirst());
 watch(unreadOnly, () => void loadFirst());
