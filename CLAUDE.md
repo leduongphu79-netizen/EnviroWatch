@@ -155,7 +155,7 @@ tools/
 src/
   BuildingBlocks/
     EnviroWatch.Contracts/       # 4 event (kèm record phụ) + EnviroMetrics + RegionCatalog
-    EnviroWatch.Common/          # Serilog, health check, exception middleware
+    EnviroWatch.Common/          # Serilog, health check, exception middleware, DatabaseBootstrap (lỗi bootstrap DB → một dòng FTL)
   Gateway/
     EnviroWatch.Gateway/         # YARP, port 5000 — allowlist 25 route, JWT, rate limit, CORS, API key (introspect)
     EnviroWatch.Gateway.Tests/
@@ -320,7 +320,7 @@ dotnet build
 dotnet test
 ```
 
-Số test .NET (đếm lại 2026-11-09, tất cả xanh; tổng **1806**), cộng frontend (`npm test`, chạy lại 2026-11-09): **tổng 2605**.
+Số test .NET (đếm lại 2026-11-09, tất cả xanh; tổng **1821**), cộng frontend (`npm test`, chạy lại 2026-11-09): **tổng 2643**.
 
 | Project | Số test | Cần chạy sẵn |
 |---|---|---|
@@ -328,10 +328,10 @@ Số test .NET (đếm lại 2026-11-09, tất cả xanh; tổng **1806**), cộ
 | `EnviroWatch.Notification.Worker.Tests` | 478 | `postgres`, `rabbitmq` |
 | `EnviroWatch.Gateway.Tests` | 321 | không |
 | `EnviroWatch.IntegrationTests` | 190 | `postgres` |
-| `EnviroWatch.Environmental.Api.Tests` | 230 | `postgres` |
+| `EnviroWatch.Environmental.Api.Tests` | 245 | `postgres` |
 | `EnviroWatch.Alert.Worker.Tests` | 72 | `postgres`, `rabbitmq` |
 | `EnviroWatch.Ingestion.Worker.Tests` | 122 | không |
-| `frontend` (Vitest, không thuộc `dotnet test`) | 799 | không |
+| `frontend` (Vitest, không thuộc `dotnet test`) | 822 | không |
 
 Mọi test dùng database / vhost riêng và tự dọn, không chạm dữ liệu của service đang chạy.
 
@@ -462,7 +462,7 @@ Thiết kế + quyết định đã chốt: `docs/notification-service-design.md
 Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-api-design.md` (§13). Nguồn tham chiếu: `prototype/src/metrics.js`,
 `store.js`, `server.js`, `fires.js`, `adapters/simulated.js`.
 
-- **Project test: `EnviroWatch.Environmental.Api.Tests`** — 230 test (unit thuần, MassTransit harness in-memory,
+- **Project test: `EnviroWatch.Environmental.Api.Tests`** — 245 test (unit thuần, MassTransit harness in-memory, so `toFixed` trực tiếp với Node, cần `node` trên PATH,
   `WebApplicationFactory` ở môi trường `Production`, 25 test trên Postgres thật kèm `EXPLAIN`). Cần `docker compose up -d postgres`;
   database riêng `environmental_test_<guid>` (có sẵn `"SchemaMarkers"` như Phase 0), DROP khi xong; **không** chạm `environmental_db`
   hay RabbitMQ. `IntegrationTests` có thêm `MetricTableCrossCheckTests` (3 test).
@@ -472,7 +472,7 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-ap
   (endpoint, ProblemDetails, DTO, `SchemaBootstrapService`, tên policy dành cho Phase 2).
 - **Bảng `readings`:** PK `(region_id, metric, recorded_at)` + `INSERT ... ON CONFLICT DO NOTHING` → giao lại không tạo dòng thứ hai,
   trùng khóa khác giá trị **giữ bản đầu** + log Warning. Timestamp cắt về micro giây, UTC. PK là index duy nhất (đủ cho chống trùng,
-  history, current). Bootstrapper `CREATE TABLE IF NOT EXISTS` chạy trong hosted service đăng ký **trước** MassTransit.
+  history, current). Bootstrapper `CREATE TABLE IF NOT EXISTS` do `Program` gọi **trước** khi host start (qua `SchemaBootstrapService`, hosted service vẫn đăng ký để test gỡ được và không chạy lại khi đã xong).
 - **Current** = truy vấn `readings` bằng `LATERAL ... ORDER BY recorded_at DESC LIMIT 1` (không có bảng `current_readings`), nên message
   đến sai thứ tự không làm current thụt lùi. `EXPLAIN` trên 54.600 dòng: `Index Scan Backward using pk_readings`, `rows=1` mỗi lần dò,
   current 0,15 ms, map 1,07 ms. **Không** dùng `DISTINCT ON` (Postgres 16 không có skip scan → quét cả lịch sử vùng).
@@ -493,6 +493,7 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-ap
   câu viết sẵn, không phản chiếu input, không nêu đường dẫn; 500 qua `ExceptionMiddleware` (chỉ `type/title/status/traceId`).
 - **Cấu hình `Environmental:*`** (biến môi trường `Environmental__*`, chưa đưa vào compose/`.env`): `StaleAfter` = `00:30:00`
   (2× chu kỳ Ingestion, khớp `Alert:ReadingTtl`), `FutureTolerance` = `00:05:00`.
+- **`display`:** `JsNumberFormat.ToFixed` khớp tuyệt đối `toFixed` của JavaScript, tính trên giá trị nhị phân chính xác bằng số nguyên lớn (điểm giữa đúng làm tròn ra xa 0, `0.35` → `"0.3"`). **Không** dùng `Math.Round(…, AwayFromZero)` hay `ToString("F1")`. `JsToFixedParityTests` so trực tiếp với Node trên khoảng 650 000 giá trị.
 - **Dải phân loại:** AQI / PM2.5 / PM10 theo US EPA; NO2 / SO2 / O3 theo European AQI theo giờ (bản prototype); UV theo WHO; CO,
   temperature, humidity, rainfall, wind, noise là **minh họa tự đặt**. Hướng gió và `fires` là **dữ liệu mô phỏng** (port tất định từ
   prototype, `hash`/`mulberry32` tự viết, test parity với giá trị tính bằng node).
@@ -797,8 +798,8 @@ Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đ
 
   ⚠️ `envDir` là `frontend/`: **không bao giờ** trỏ về `.env` gốc (mọi `VITE_*` đi thẳng vào bundle).
 - **Chạy:** dev `cd frontend && npm run dev` (`strictPort`: cổng 5173 bận thì báo lỗi, không nhảy cổng khác). Docker `docker compose up -d frontend` (thêm `--build` khi đổi mã); service không có `depends_on`, Gateway phải được bật riêng.
-- **Test:** `npm test` (**799** test, 25 file), `npm run typecheck` (vue-tsc), `npm run build`. JS ban đầu trên đường truyền 47,65 KB gzip (130,37 KB chưa nén); image 90,8 MB.
-- **E2E (Playwright, 32 test / 22 file, không nằm trong `dotnet test`):** `cd frontend && npx playwright test e2e/<spec>`, `E2E_CHANNEL=chrome` để đổi trình duyệt. Cần stack chạy (frontend, gateway, identity-api, environmental-api, notification-worker, postgres, rabbitmq, mailhog); dữ liệu
+- **Test:** `npm test` (**822** test, 26 file), `npm run typecheck` (vue-tsc), `npm run build`. JS ban đầu trên đường truyền 47,65 KB gzip (130,37 KB chưa nén); image 90,8 MB.
+- **E2E (Playwright, 39 test / 29 file, gồm `s01`–`s07` chỉ chạy với `E2E_PG_CONTAINER=envirowatch-st-postgres`, không nằm trong `dotnet test`):** `cd frontend && npx playwright test e2e/<spec>`, `E2E_CHANNEL=chrome` để đổi trình duyệt. Cần stack chạy (frontend, gateway, identity-api, environmental-api, notification-worker, postgres, rabbitmq, mailhog); dữ liệu
   chỉ `@test.invalid`, dọn theo `e2e/README.md`; đặt `TMP` / `TEMP` / `npm_config_cache` vào `.tmp/`. Lượt chức năng nâng hạn mức bằng biến shell `GATEWAY_RATE_*`; B3, B10 chạy ở hạn mức mặc định; B7 cần Identity tạm `Jwt__AccessTokenLifetime=00:01:30` và `E2E_SHORT_TOKEN=1`.
 - **Xác thực:** phiên trong `localStorage` (`ew.session`; rủi ro XSS đã chấp nhận, Q9). Làm mới **đúng một lần giữa các tab** bằng Web Locks `ew-refresh`, dự phòng hợp đồng thuê `ew.refresh.lease` (đã đo: 3 tab = 1 POST ở cả trình duyệt lẫn log Gateway).
   Làm mới chủ động khi token còn ≤ 60 s. **Chỉ `401 invalid-refresh-token` mới kết thúc phiên.** Request bị 401 được thử lại **đúng một lần**. Đăng xuất / đổi tài khoản lan sang tab khác qua sự kiện `storage`; đổi người thì tab cũ tải lại, không lộ dữ liệu người trước.
@@ -810,8 +811,24 @@ Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đ
   - Trong nginx, `add_header` ở `location` **ghi đè** header cấp `server`: mọi `location` phải `include security-headers.conf`; luôn kiểm cả đường 404.
   - `Referrer-Policy` **không được** là `no-referrer` (tile OSM cần Referer); đang dùng `strict-origin-when-cross-origin`.
   - gzip bật ở nginx cho JS, CSS, JSON, SVG. `connect-src` của CSP và `VITE_API_BASE_URL` dùng **chung một build arg**, không đặt riêng.
-- **Thử đột biến:** frontend 283 đột biến, 282 đỏ, 1 sống là tương đương (M22b); cùng các đợt .NET đã ghi ở các mục trên (231, 225 đỏ, 6 tương đương) tổng **514 đột biến, 507 đỏ, 7 sống đều tương đương**.
+- **Thông báo lỗi (bài học d3, `docs/frontend-design.md` §17.12):** lỗi chỉ được xóa khi **lần tải cùng nguồn thành công** (`useFeedback.report(error, source)` + `resolve(source)`), không xóa trước khi có kết quả (tránh nhấp nháy). Lỗi của thao tác khác và thông báo 429 không bị lần tải nào xóa.
+- **Thử đột biến:** frontend 301 đột biến, 299 đỏ, 2 sống là tương đương (M22b, M18); cùng các đợt .NET đã ghi ở các mục trên (273, 267 đỏ, 6 tương đương) tổng **574 đột biến, 566 đỏ, 8 sống đều tương đương**.
 - **Đã chạy end-to-end** (Bước 3a–3c, 2026-11-09, Edge và Chrome, stack thật): 25/25 route khớp fixture, 0 lệch khóa; B1–B15 đạt; CSP 0 vi phạm trên 9 màn hình; đăng ký → cảnh báo thật → huy hiệu hai tab (54–60 s, một tab thăm dò) → mail; hộp thư so từng dòng với DB 29/29; IDOR 404 giống id không tồn tại; rò rỉ log 0 có đối chứng; dọn về đúng baseline. Trình duyệt headless; kịch bản ẩn danh và hiệu năng (`c06`) chỉ chạy trên Edge.
+
+## Kiểm toàn hệ thống (Phase 3 — đã xong, 2026-11-09)
+
+Kế hoạch + tiêu chí đặt trước + kết quả từng lượt: `docs/system-test-plan.md` (§5). Chạy cả 10 container cùng lúc trên project riêng `envirowatch-st` (volume riêng, stack chính dừng), luồng thật từ Ingestion tới giao diện, **không** dùng `publish-event`. `diff` baseline của stack chính rỗng sau mỗi lượt.
+
+| Kịch bản | Kết quả |
+|---|---|
+| Khởi động nguội | `/health` 24 s; chu kỳ đầu 364/364; 0 container thoát |
+| Postgres / RabbitMQ / backend chưa sẵn sàng | Tự phục hồi không cần thao tác tay |
+| Luồng thật Hà Nội (Edge, Chrome) | Tổng L1–L4 0,49–1,87 s; 2 mail, 2 thông báo; không trùng sau ≥ 5 chu kỳ; tắt kịch bản 2 `resolved`, 0 mail |
+| 28 vùng × 13 metric | 364/364 khớp API, hai database, giao diện; `display` 0 ô lệch so với `toFixed` |
+| RabbitMQ dừng 60 s; dừng `notification-worker`; dừng `gateway` | Không mất, không trùng; không đăng xuất; 0 lần `POST /auth/refresh` thừa |
+| Dừng sạch; Live một chu kỳ | Mọi service mã 0; 364 số đo, 0 `simulated-fallback` |
+
+**Các sửa đã làm trong đợt này:** healthcheck RabbitMQ dùng `check_port_connectivity` (`ping` báo `healthy` trước khi cổng AMQP mở 8–9 s); `Ingestion:InitialDelay` + `depends_on` `alert-worker`, `environmental-api`; `restart: on-failure:20` cho 6 service ứng dụng; bootstrap DB lỗi → **mã 1 + đúng một dòng FTL** (`DatabaseBootstrap`, chuỗi kết nối và mật khẩu đã che); `display` khớp `toFixed`; lỗi tải chỉ xóa khi cùng nguồn thành công.
 
 ## Giới hạn đã biết
 
@@ -859,13 +876,13 @@ Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đ
 - **Giả mạo trên bus:** ai publish được vào broker thì thêm được người nhận; dev dùng `guest`, mọi service chung vhost `/`. Production: mỗi service một user RabbitMQ quyền tối thiểu.
 - **Khôi phục `identity_db` từ sao lưu** làm `version` thụt lùi; cần thao tác tay (mục Đồng bộ subscription, Phục hồi).
 - **Log `ERR` của MassTransit khi publish bị trả lại:** một dòng `S-FAULT` kèm stack trace mỗi lần thử lại (khoảng lùi tối đa 60 s), không có dữ liệu nhạy cảm. Cam kết "tối đa một Warning mỗi phút" chỉ áp cho log của service.
-- **`/health` của Identity không phản ánh bus:** vẫn `Healthy` khi RabbitMQ sập (đã thấy thật ở 3c). Hợp lý cho liveness; giám sát backlog bằng số user có `published_version < version`.
+- **`/health` chỉ phản ánh lần nối bus đầu tiên:** Identity, Environmental, Notification trả 503 cho tới khi bus nối được lúc khởi động; sau đó vẫn 200 khi RabbitMQ sập (kiểm toàn d1). Hợp lý cho liveness; giám sát backlog bằng số user có `published_version < version`.
 - **Nhiều instance publisher** chỉ gửi trùng (Notification bỏ qua nhờ Version), không phân chia việc.
 - **Không có mail "đã hết cảnh báo"** (không có `AlertResolved`).
 - **Notification API — `token_version`:** token đã thu hồi đọc / đánh dấu đã đọc được thông báo của chính chủ tới khi hết hạn, ≤ 15′30″ (đo được 931,6 s sau `iat`). Mọi việc khác của tài khoản vẫn do Identity kiểm.
 - **Notification API — thời gian 404:** không phát hiện chênh lệch giữa id lạ và id của người khác ở quy mô đã đo (localhost, bảng 183 dòng), nhưng điều đó **không** chứng minh là không phân biệt được; bảo vệ thật là thân 404 giống hệt.
 - ~~**Notification API — N4**~~ **đã bác bỏ trên trình duyệt thật** (2026-11-09): khoảng 51 ms chỉ do cách client kiểm thử ghi header và body thành hai lần TCP; Edge và Chrome chênh trung vị POST so với GET 0,35 ms (n = 150 / nhóm, ngưỡng đặt trước < 10 ms là bác bỏ).
-- **Notification API — khác:** không có push (Vue phải thăm dò); con trỏ không ký (chỉ mang vị trí); `/health` không phản ánh bus / DB; HS256 khóa chung (như Gateway).
+- **Notification API — khác:** không có push (Vue phải thăm dò); con trỏ không ký (chỉ mang vị trí); `/health` không phản ánh RabbitMQ sập sau khi đã chạy, cũng không phản ánh DB; HS256 khóa chung (như Gateway).
 - **Bảng `notifications` tăng khoảng 4,3 GB / năm ở quy mô giả định** (đo được 1,3 KB / dòng kể cả index, 9 000 dòng / ngày). Retention (đã đọc > 90 ngày, tất cả > 180 ngày, xóa theo lô): **TODO Phase 3**, mới thiết kế.
 - **Frontend — XSS đọc được token** trong `localStorage` (đã chấp nhận, CSP là lớp giảm thiểu).
 - **Frontend — không có push:** độ trễ hiển thị thông báo tới khoảng 60 s, cộng chu kỳ Ingestion.
@@ -873,6 +890,9 @@ Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đ
 - **Frontend — chưa có trong giao diện vì backend chưa có API:** `activeAlerts` luôn `null`, cảnh báo đang hoạt động, nhật ký cảnh báo, bảng nguồn dữ liệu.
 - **Frontend — chưa kiểm:** ngắt đoạn biểu đồ trên dữ liệu thật (mới kiểm bằng phản hồi history giả lập, dữ liệu dev chỉ nằm trong một giờ); Firefox, Safari; tab bị ẩn thật (e2e mô phỏng `visibilitychange`); trình duyệt có giao diện.
 - **Frontend — khoảng hở nhỏ của hộp thư:** thông báo đến đúng giữa hai lần đọc DB của hai yêu cầu song song (được đếm, chưa vào danh sách) thì không có nút Refresh, huy hiệu vẫn đúng.
+- **`restart: on-failure:20`:** khóa cấu hình xấu thử lại với khoảng giãn dần (đo được 10 lần trong 90 s). Đã xác nhận `MaximumRetryCount=20` bằng `docker inspect`; chưa kiểm hành vi khi tới trần (hơn 10 phút). `docker stop` thủ công không bị bật lại.
+- **Mã 139 còn xảy ra ở lỗi khởi động ngoài bootstrap DB:** ví dụ dừng service .NET trong lúc đang khởi động (`docs/system-test-plan.md` R11).
+- **Gateway trả 502 chậm khi backend tắt:** 2,3–4 s, chưa rõ nguyên nhân (đo ở kiểm toàn a4).
 - **Frontend chưa vào CI** (`.github/workflows/ci.yml` chỉ có .NET); e2e chạy tay.
 
 ## Lưu ý khi build Docker
@@ -884,7 +904,8 @@ build chết với `NETSDK1064: Package ... was not found`.
 
 ## Lưu ý vận hành
 
-- **Dừng service TRƯỚC RabbitMQ.** Dừng đồng loạt làm worker bị giết mã 137 sau 10 s; với broker còn sống, `notification-worker` và `identity-api` thoát trong 0,5 s, mã 0.
+- **Thứ tự dừng sạch:** `frontend` → `gateway` → `ingestion-worker` → `alert-worker` → `environmental-api` → `identity-api` → `notification-worker` → `mailhog` → `rabbitmq` → `postgres`. Đo được: mọi service mã 0, tối đa 2,2 s (`mailhog` luôn `Exited (2)`). Dừng đồng loạt thì 4 service mã 137.
+- ⚠️ **Mã 139 trong WSL sinh một dump khoảng 150 MB mỗi lần**, ghi vào `%LOCALAPPDATA%\Temp\wsl-crashes` (`core_pattern` của Docker Desktop là `wsl-capture-crash`). Ổ C giảm bất thường thì kiểm thư mục này trước.
 - **Giữ ổ C trên 5 GB khi build Docker.** Đo trước và sau mỗi lần build; không tự prune.
 - **Notification API cần `Jwt__SigningKey` cùng khóa với Identity / Gateway**, nếu không mọi token bị 401.
 
@@ -903,4 +924,5 @@ build chết với `NETSDK1064: Package ... was not found`.
 - ~~Gateway: JWT validation + rate limit middleware + introspect API key.~~ **đã xong (Phase 1)** — allowlist 25 route, CORS, header, API key
   (Tầng 2). Về sau: RS256, rate limit nhiều instance, TLS + HSTS, ngoại lệ CSP cho Swagger.
 - ~~Frontend Vue 3 + Vite.~~ **đã xong (Phase 2)**, mục Frontend.
-- **Còn lại:** kiểm toàn hệ thống (mọi container chạy cùng lúc); retention `notifications` và `readings`; EF Core migrations; CI/CD (service `postgres` / `rabbitmq`, thêm frontend); README + sơ đồ kiến trúc; Swagger / OpenAPI; xuất CSV; demo script; xác minh email trước khi dùng SMTP thật; liên kết hủy đăng ký trong mail; health Degraded khi backlog; `AlertResolved` / `activeAlerts` (tùy chọn).
+- ~~Kiểm toàn hệ thống (mọi container chạy cùng lúc).~~ **đã xong**, mục Kiểm toàn hệ thống.
+- **Còn lại:** retention `notifications` và `readings`; EF Core migrations; CI/CD (service `postgres` / `rabbitmq`, thêm frontend); README + sơ đồ kiến trúc; Swagger / OpenAPI; xuất CSV; demo script; xác minh email trước khi dùng SMTP thật; liên kết hủy đăng ký trong mail; health Degraded khi backlog; `AlertResolved` / `activeAlerts` (tùy chọn).
