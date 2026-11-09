@@ -249,6 +249,8 @@ describe('API key secrecy', () => {
       expect(`${key}=${value}`).not.toContain(SECRET);
     }
 
+    expect(JSON.stringify(window.localStorage)).not.toContain(SECRET);
+    expect(JSON.stringify(window.sessionStorage)).not.toContain(SECRET);
     expect(window.location.href).not.toContain(SECRET);
     expect(t.router.currentRoute.value.fullPath).not.toContain(SECRET);
     expect(JSON.stringify(window.history.state)).not.toContain(SECRET);
@@ -264,6 +266,9 @@ describe('API key secrecy', () => {
 
   it('never puts the key in storage, the URL or history state while shown', async () => {
     const t = await withKey();
+
+    expect(JSON.stringify(window.localStorage)).not.toContain(SECRET);
+    expect(JSON.stringify(window.sessionStorage)).not.toContain(SECRET);
 
     for (const [key, value] of t.world.storage.data) {
       expect(`${key}=${value}`).not.toContain(SECRET);

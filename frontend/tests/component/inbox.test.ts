@@ -9,6 +9,7 @@ import { wireUnreadPolling } from '../../src/app/unreadWiring';
 import UnreadBadge from '../../src/components/UnreadBadge.vue';
 import { createAppRouter } from '../../src/router';
 import NotificationsView from '../../src/views/NotificationsView.vue';
+import notificationsViewSource from '../../src/views/NotificationsView.vue?raw';
 import { notification } from '../fixtures/handoff';
 import { flush } from '../fakes';
 import { jsonResponse, makeServices, type Call, type Handler } from '../helpers/services';
@@ -77,6 +78,11 @@ describe('NotificationsView list', () => {
     expect(wrapper.text()).toContain('Da Nang');
     expect(wrapper.find('.body').text()).toContain('Unhealthy air quality has been detected');
     wrapper.unmount();
+  });
+
+  it('keeps the line breaks of the plain-text body', () => {
+    expect(notificationsViewSource).toMatch(/\.body \{[^}]*white-space: pre-wrap;/);
+    expect(notificationsViewSource).toContain('<p class="body">{{ item.body }}</p>');
   });
 
   it('never parses server text as HTML', async () => {

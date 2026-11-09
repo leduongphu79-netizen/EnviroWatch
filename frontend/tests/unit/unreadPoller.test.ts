@@ -343,6 +343,24 @@ describe('UnreadPoller across tabs', () => {
     b.poller.stop();
   });
 
+  it('keeps other tabs up to date on every later poll', async () => {
+    const h = new Harness();
+    let value = 4;
+    const a = h.tab(async () => count(value));
+    const b = h.tab();
+    a.poller.start();
+    await flush();
+    b.poller.start();
+    await flush();
+
+    value = 7;
+    await h.clock.advance(MINUTE);
+
+    expect(b.tracker.current).toEqual(count(7));
+    a.poller.stop();
+    b.poller.stop();
+  });
+
   it('hands over to a waiting visible tab when the leader is hidden, without an extra poll', async () => {
     const h = new Harness();
     const a = h.tab();
@@ -594,6 +612,22 @@ describe('UnreadPoller on 429', () => {
     a.poller.stop();
   });
 
+  it('does not stretch the wait on repeated 429s, as it would for failures', async () => {
+    const h = new Harness();
+    const times: number[] = [];
+    const a = h.tab(async () => {
+      times.push(h.clock.now());
+      throw limited(60);
+    });
+    a.poller.start();
+    await flush();
+
+    await h.clock.advance(4 * MINUTE);
+
+    expect(times.slice(1, 4).map((t, i) => t - times[i]!)).toEqual([MINUTE, MINUTE, MINUTE]);
+    a.poller.stop();
+  });
+
   it('does not treat a 429 as a backoff failure', async () => {
     const h = new Harness();
     const a = h.tab(failingOnce(limited(60)));
@@ -638,6 +672,28 @@ describe('UnreadPoller backoff', () => {
 
   it('returns to the normal rhythm after a success', async () => {
     expect((await intervals(2)).at(-1)).toBe(60_000);
+  });
+
+  it('starts the backoff over after a success', async () => {
+    const h = new Harness();
+    const times: number[] = [];
+    const outcomes = [false, false, true, false, true];
+    const a = h.tab(async () => {
+      times.push(h.clock.now());
+      if (outcomes.shift() === false) {
+        throw new ApiError({ status: 503, code: 'service-unavailable' });
+      }
+
+      return count(1);
+    });
+    a.poller.start();
+    await flush();
+
+    await h.clock.advance(10 * MINUTE);
+
+    // Sau thanh cong, loi tiep theo la loi thu nhat: 60 s, khong phai 300 s.
+    expect(times.slice(1, 5).map((t, i) => t - times[i]!)).toEqual([60_000, 120_000, 60_000, 60_000]);
+    a.poller.stop();
   });
 
   it('backs off on a network failure too', async () => {
@@ -886,6 +942,25 @@ describe('WebLocksLeader', () => {
 
     expect(onLeader).toHaveBeenCalledTimes(1);
     leader.release();
+  });
+
+  it('can still cancel a waiting request after a second acquire', async () => {
+    const locks = new FakeLockManager();
+    const holder = new WebLocksLeader(locks.manager);
+    const waiter = new WebLocksLeader(locks.manager);
+    const onLeader = vi.fn();
+    holder.acquire(() => undefined, () => undefined);
+    await flush();
+    waiter.acquire(onLeader, () => undefined);
+    waiter.acquire(onLeader, () => undefined);
+    await flush();
+
+    waiter.release();
+    holder.release();
+    await flush();
+
+    expect(onLeader).not.toHaveBeenCalled();
+    expect(locks.isHeld(POLL_LOCK)).toBe(false);
   });
 
   it('can be acquired again after release', async () => {

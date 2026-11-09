@@ -25,7 +25,7 @@ test('a different user signing in reloads the other tabs', async ({ context, req
 
   const email = uniqueEmail('b9c');
   await register(request, email, 'Second Person');
-  await a.getByRole('button', { name: 'Sign out' }).first().click();
+  // Khong dang xuat truoc: chinh viec doi nguoi moi kich hoat tai lai o tab kia (§4.5).
   await signIn(a, email);
 
   await expect(b.getByText('Second Person')).toBeVisible({ timeout: 10_000 });

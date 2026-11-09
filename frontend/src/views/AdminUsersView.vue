@@ -90,12 +90,7 @@ async function act(action: () => Promise<AdminUser>): Promise<boolean> {
 
 function changeRole(user: AdminUser, event: Event): void {
   const role = (event.target as HTMLSelectElement).value as 'user' | 'developer';
-  void act(() => identity.setUserRole(user.id, role)).then(ok => {
-    if (!ok) {
-      // Dua o chon ve dung gia tri tren server.
-      (event.target as HTMLSelectElement).value = user.role;
-    }
-  });
+  void act(() => identity.setUserRole(user.id, role));
 }
 
 function startDisable(user: AdminUser): void {

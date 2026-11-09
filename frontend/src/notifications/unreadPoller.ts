@@ -238,10 +238,9 @@ export class UnreadPoller {
       this.recordFailure(error);
     }
 
+    // Dung poller hay mat vai tro deu huy request nay, nen toi day van dang la dai dien.
     this.inFlight = null;
-    if (this.running && this.isLeader) {
-      this.schedule();
-    }
+    this.schedule();
   }
 
   private recordFailure(error: unknown): void {
