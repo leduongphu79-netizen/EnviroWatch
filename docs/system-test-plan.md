@@ -453,3 +453,9 @@ Trước khi có bus, `identity-api`, `environmental-api`, `notification-worker`
 **Dọn và baseline:** dừng đúng thứ tự, `down` không `-v`; `diff` baseline **rỗng**; `FinishedAt` chính không đổi trong đợt kiểm, chỉ `rabbitmq` và `mailhog` đổi ở bước baseline. Ổ C 7,128 GB đầu, 6,193 GB cuối. Còn lại: `envirowatch-st_postgres-data`, volume ẩn danh `ee59dd03…`, 3 image `envirowatch-st-*`.
 
 **Chưa chạy:** 3b (b1–b8, c1–c6); spec `s02`–`s07` vẫn chưa thực thi.
+
+### 5.10 Đã chốt sau §5.9 (chủ dự án, 2026-11-09)
+
+1. **Healthcheck RabbitMQ:** giữ `interval: 10s`, không thêm `start_interval` (probe sớm có thể trùng cửa sổ `.erlang.cookie` làm RabbitMQ chết). Tiêu chí đổi thành "không bao giờ `healthy` trước khi AMQP mở"; khoảng trễ ≤ 10 s được chấp nhận và được `InitialDelay` 30 s che. Kết quả §5.9 (+5,2…+5,6 s) tính là **ĐẠT** theo tiêu chí mới.
+2. **`restart: on-failure:20`** cho 6 service ứng dụng, thay `on-failure` không giới hạn.
+3. **Mã thoát 139 sửa ngay** (đổi quyết định 4 ở §5.8): mỗi lần thoát 139 trong WSL sinh một dump khoảng 140 MB, còn restart sẽ nhân số dump lên.
