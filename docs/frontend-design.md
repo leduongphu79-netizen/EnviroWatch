@@ -1,6 +1,6 @@
 # EnviroWatch — Thiết kế Frontend Vue 3 + Vite
 
-Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), Bước 2b-2 xong (§14), Bước 3a xong (§15), Bước 3b xong (§16, B12 và B10 đã làm lại ở §16.11), chờ duyệt 3c.
+Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), Bước 2b-2 xong (§14), Bước 3a xong (§15), Bước 3b xong (§16, B12 và B10 đã làm lại ở §16.11), Bước 3c xong (§17, **còn một lỗi thật chờ quyết định, §17.5**), chờ duyệt.
 Nguồn sự thật về API: `docs/frontend-handoff.md`; tài liệu này không lặp lại hợp đồng API, chỉ dẫn chiếu theo số route (R1–R25) và số mục.
 
 | Nhãn | Nghĩa |
@@ -1344,3 +1344,119 @@ Trạng thái cuối: chỉ `postgres` và `frontend` chạy; các service khác
 Chênh giữa số hiện và thời gian thật đều ≤ 1,2 s (đồng hồ của test và bộ đếm 1 s của trang không đồng pha, nên có mẫu 57 có mẫu 58).
 
 Giới hạn: comment `frontend/vite.config.ts:18` ("CSP img-src khong co data:") nay đã cũ; chưa sửa vì ngoài phạm vi được giao.
+
+## 17. Kết quả Bước 3c (2026-11-09)
+
+Kịch bản người dùng trong trình duyệt thật (Playwright, Edge, headless), gọi Gateway thật, sau quyết định B12 (§16.11). Hạn mức Gateway nâng qua biến shell cho lượt chức năng. Không sửa mã ứng dụng ở bước này. Spec: `e2e/c01-journey`, `c03-new-before-first-poll`, `c04-accounts`, `c06-anonymous`.
+
+### 17.1 Tóm tắt
+
+- **Đạt:** cả 9 mục trừ một khoảng hở ở mục 3.
+- **Một lỗi thật còn mở (§17.5):** thông báo đến trong khoảng giữa lúc tải đầy đủ trang hộp thư và lần thăm dò đầu tiên thì **không** có nút "N new notifications — Refresh". Spec `c03` được giữ đỏ, chưa sửa, chờ quyết định.
+- Bốn database và queue về đúng baseline (so `diff` giống hệt), rò rỉ log 0 có đối chứng.
+
+### 17.2 Baseline
+
+Giống §16.2 về mọi số: bốn database, queue (`notification-alerts_error` = 1), MailHog 0 mail; ổ C 6,977 GB.
+
+### 17.3 Kết quả theo mục
+
+| # | Kiểm tra | Kết quả | Số đo |
+|---|---|---|---|
+| 1 | Đăng ký → `/login` điền sẵn email → đăng nhập → đăng ký Hà Nội | Đạt | Sync tới read model 3,3 s (lần khác 2,4 s) |
+| 2 | Alert → huy hiệu, hai tab | Đạt | Tab A 56,4 s, tab B 56,4 s |
+| 2 | Composite → huy hiệu, hai tab | Đạt | 59,8 s cả hai tab |
+| 2 | Chỉ một tab gọi `unread-count` (đếm bằng `page.route`) | Đạt | 2 / 0 |
+| 2 | Ẩn tab đại diện 75 s | Đạt | Tab ẩn 0, tab còn lại nhận vai trò: 1 |
+| 2 | Ẩn cả hai 75 s | Đạt | 0 / 0 |
+| 2 | Mail | Đạt | 2 mail (`aqi-unhealthy`, `respiratory-risk`), `sent` 2 |
+| 3 | Danh sách, "Load more" | Đạt | 20 → 27 dòng |
+| 3 | Đánh dấu một dòng | Đạt | Giao diện và DB 26 chưa đọc |
+| 3 | Lọc Unread only | Đạt | 26 dòng, tất cả chưa đọc |
+| 3 | Thông báo mới khi đang mở | Đạt, **trừ §17.5** | Nút sau 59,6 s, đúng chữ `1 new notification — Refresh`, trong vùng `aria-live`; danh sách không tự thu; bấm xong focus về `h1` |
+| 3 | Read-all | Đạt | `upTo` đúng id mới nhất đang hiển thị; thông báo đến sau vẫn chưa đọc; huy hiệu 1 |
+| 3 | So từng dòng UI ↔ `notifications.read_at` | Đạt | 27/27, 27/27, 29/29; 0 lệch |
+| 4 | Đăng xuất một tab → tab kia về `/login` | Đạt | Không còn nội dung thông báo |
+| 4 | Đổi tài khoản ở tab hai → tab cũ tải lại | Đạt | Không còn tiêu đề, email, tên của người trước; `localStorage` 0 giá trị khớp; không có huy hiệu |
+| 5 | IDOR trên giao diện | Đạt | B: 0 thông báo, "No notifications.", không có subscription; `POST /{id A}/read` 404, `read-all` với id A 404, cùng `type` với id không tồn tại; dòng của A vẫn chưa đọc |
+| 6 | Ẩn danh: bản đồ, xếp hạng, chi tiết vùng | Đạt | 28 marker, 28 liên kết; canvas 1110 × 280, 20 318 pixel vẽ; "View as table" 1 dòng |
+| 6 | Bàn phím | Đạt | Trang bản đồ 96 điểm dừng (28 marker, 28 liên kết, 28 nút Show), 0 lần lặp, thoát khỏi tài liệu ở cuối; trang vùng 0 lần lặp; đổi `Period` bằng phím |
+| 7 | Hiệu năng | Chỉ báo số | §17.4 |
+| 8 | Rò rỉ log | Đạt | §17.6 |
+
+Về cooldown mail: đợt 25 cảnh báo cùng luật cùng vùng cho `sent` 2, `suppressed` 25 (cuối kịch bản 27): đúng thiết kế, thông báo in-app vẫn tạo đủ.
+
+### 17.4 Hiệu năng (5 lượt, mỗi lượt một context trống, localhost)
+
+| Chỉ số | Nhỏ nhất | Trung vị | Lớn nhất |
+|---|---|---|---|
+| DOMContentLoaded | 45,5 ms | 48,4 ms | 65,9 ms |
+| load | 61,2 ms | 65,8 ms | 86,7 ms |
+
+| JS | Trên đường truyền (gzip) | Giải nén |
+|---|---|---|
+| Ban đầu (2 file trong `index.html`) | **47.646 byte (47,65 KB)**, giống hệt cả 5 lượt | 130.374 byte |
+| Toàn bộ JS khi mở `/` (7 file, gồm bản đồ) | 95.514 byte | 289.747 byte |
+
+Con số 47,68 KB trong yêu cầu lệch 0,03 KB so với số đo ở đây và ở §15.11 (47,65 KB). Số đo trên một máy, localhost, không có độ trễ mạng; `load` không chờ tile.
+
+### 17.5 Lỗi thật: nút Refresh không xuất hiện ngay sau khi tải trang
+
+**Bằng chứng** (`c03`, ảnh ở `.tmp/e2e-c-gap/`): tải đầy đủ `/notifications` với 1 thông báo, phát một cảnh báo mới trước lần thăm dò đầu.
+
+| Thời điểm | `unread-count` đã gọi | Huy hiệu | Nút Refresh | Dòng trên danh sách | Dòng trong DB |
+|---|---|---|---|---|---|
+| Sau lần thăm dò đầu | 1 | **2** | **0** | **1** | 2 |
+
+Danh sách cũ, huy hiệu đúng, không có gì mời làm mới. Lần chạy đầu của `c01` cũng gặp đúng hiện tượng này (huy hiệu 27, chờ 90 s không có nút).
+
+**Cơ chế** (đọc mã): `UnreadTracker.apply` không coi lần biết số đầu tiên là tăng; khi tải đầy đủ trang, tracker về trạng thái chưa biết, còn `ew.unread.lastPollAt` làm lần thăm dò đầu trễ tới 60 s. Thông báo đến trong khoảng đó nằm luôn trong mốc. Điều hướng trong ứng dụng không gặp vì tracker giữ nguyên; khi đã có mốc thì nút xuất hiện đúng (mục 3).
+
+**Mức độ:** chỉ một lần sau mỗi lần tải đầy đủ trang, tối đa 60 s; huy hiệu vẫn đúng; không mất dữ liệu.
+
+**Hướng sửa, chờ quyết định, chưa thử:** (a) hộp thư yêu cầu một lần thăm dò ngay sau khi tải danh sách, thu hẹp khoảng hở xuống vài mili giây, tốn thêm một request mỗi lần tải trang; (b) lưu số đã biết vào `localStorage` để lần đầu so được, nhưng số cũ có thể sai khi tab khác đã đọc. Đề xuất (a).
+
+### 17.6 Rò rỉ log (đếm trong container, chỉ in số)
+
+Mẫu: JWT, refresh token, API key đầy đủ, email `@test.invalid`, mật khẩu thử, cursor (`djEu...`), khóa ký, khóa nội bộ. Mỗi mẫu có một dòng đối chứng dương và tăng đúng 1.
+
+| Container | Dòng log | Mọi mẫu | Đối chứng |
+|---|---|---|---|
+| `frontend` | 595 | 0 | 1 mỗi mẫu (không có khóa) |
+| `gateway` (hạn mức nâng, đếm trước khi recreate) | 230 | 0 | 1 mỗi mẫu |
+| `identity-api` | 949 | 0 | 1 mỗi mẫu |
+| `notification-worker` | 381 | 0 | 1 mỗi mẫu (không có khóa nội bộ) |
+
+`gateway` ở lượt Phần 1 (542 dòng) đếm 0 cho các mẫu còn lại nhưng **không đếm cursor** do lỗi cột trong script đếm đã sửa sau đó; Phần 1 chỉ tải trang đầu nên không dùng cursor.
+
+### 17.7 Điểm trái dự đoán
+
+| # | Nội dung | Loại |
+|---|---|---|
+| 1 | Nút Refresh không có sau khi tải trang (§17.5) | **Lỗi thật**, chưa sửa |
+| 2 | SPA không có URL riêng cho từng thông báo: `/notifications/<id của A>` ra trang "Page not found" chung, không phải "not found" theo ngữ cảnh thông báo | Hành vi hiện có; không lộ dữ liệu; "not found" theo ngữ cảnh chỉ có ở API (404 `notification-not-found`) |
+| 3 | `fetch('/')` trong spec hiệu năng bị `connect-src` chặn: đúng CSP, lỗi của spec, đã sửa | Lỗi spec |
+| 4 | Selector `getByLabel('Region')` trùng vùng `aria-labelledby` | Lỗi spec, đã sửa |
+| 5 | Dữ liệu `readings` chỉ một giờ nên biểu đồ thật và bảng chỉ có một mốc | Giới hạn dữ liệu |
+
+### 17.8 Dọn và trạng thái cuối
+
+Số dòng in trước khi xóa, điều kiện là `@test.invalid` hoặc `user_id` của các tài khoản đó; 0 tài khoản thử còn vai trò admin:
+
+| Bảng | Xóa |
+|---|---|
+| `identity_db.users` (cascade `subscriptions` 5, `refresh_tokens` 17) | 14 |
+| `notification_db.notification_deliveries` / `notifications` | 240 / 240 |
+| `notification_db.subscriptions` (không chạm seed) / `subscription_sync_state` | 5 / 14 |
+| MailHog (theo ID, mọi người nhận `test.invalid`) | 10 |
+
+Sau dọn, `diff` giữa baseline và hiện trạng (bốn database, seed, `readings` mới nhất, queue, MailHog): **không khác**. Gateway đã recreate về hạn mức mặc định (`Account=120`) rồi dừng. Trạng thái cuối: chỉ `postgres` và `frontend` chạy. Ổ C 6,977 GB trước, 6,975 GB sau.
+
+### 17.9 Còn [chưa kiểm]
+
+- 3c chỉ chạy trên Edge (B12, B10 ở §16.11 chạy cả Chrome).
+- Giao diện chỉ hiện đã đọc / chưa đọc, nên so với DB là so trạng thái, không so giá trị thời điểm `read_at`.
+- Tab bị ẩn thật: `setHidden` chỉ mô phỏng.
+- Hiệu năng qua mạng thật, thiết bị yếu.
+- Khoảng trống trong dữ liệu thật của biểu đồ.
+- Trình duyệt có giao diện, Firefox, Safari.
