@@ -902,7 +902,7 @@ Lần chạy đầu có 6 sống, **đều do thiếu test** (không có cái n�
 
 **Ngân sách JS ban đầu ≤ 80 KB gzip: đạt (44,08 KB).** Trang `/` tải thêm khoảng 49 KB gzip (`MapView`, `usePolledResource`, `ProblemMessage`, Leaflet); trang vùng khoảng 29 KB. Quét `dist/` không có `JWT_`, `INTERNAL_API`, `WAQI`, `ewr_`, `ewk_`.
 
-### 13.6 Khác với thiết kế
+### 13.6 Khác với thiết kế (đã chốt, chủ dự án duyệt 2026-11-09)
 
 | Mục | Khác gì | Lý do |
 |---|---|---|
