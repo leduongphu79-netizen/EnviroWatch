@@ -108,8 +108,12 @@ services:
       Ingestion__Mode: ${INGESTION_MODE:-Simulated}
       Ingestion__PollInterval: ${INGESTION_POLL_INTERVAL:-00:15:00}
       Ingestion__Waqi__Token: ${WAQI_API_KEY:-}
+      # Cho truoc chu ky DAU TIEN de queue cua Alert / Environmental kip bind; RabbitMQ bo am tham message khong co binding (docs/system-test-plan.md H2).
+      Ingestion__InitialDelay: ${INGESTION_INITIAL_DELAY:-00:00:30}
     depends_on:
       rabbitmq: { condition: service_healthy }
+      alert-worker: { condition: service_started }
+      environmental-api: { condition: service_started }
     networks: [envirowatch]
 
   alert-worker:
