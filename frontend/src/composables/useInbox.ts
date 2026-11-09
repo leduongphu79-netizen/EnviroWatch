@@ -14,6 +14,9 @@ export function useInbox(onFailure: (error: unknown) => void) {
   const unreadOnly = ref(false);
   const loading = ref(false);
   const loadingMore = ref(false);
+  /** So thong bao moi ke tu lan tai danh sach gan nhat. Danh sach chi lam moi khi nguoi dung bam. */
+  const newCount = ref(0);
+  let lastUnread = unread.current.unread;
   let controller: AbortController | null = null;
 
   function freshSignal(): AbortSignal {
@@ -30,6 +33,7 @@ export function useInbox(onFailure: (error: unknown) => void) {
       if (!signal.aborted) {
         items.value = page.items;
         nextCursor.value = page.nextCursor;
+        newCount.value = 0;
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -109,12 +113,15 @@ export function useInbox(onFailure: (error: unknown) => void) {
   onScopeDispose(
     unread.subscribe(change => {
       if (change.increased) {
-        void loadFirst();
+        // Khi cham tran so that khong doi, nhung van co it nhat mot thong bao moi.
+        newCount.value += Math.max(1, change.state.unread - lastUnread);
       }
+
+      lastUnread = change.state.unread;
     }),
   );
 
   onBeforeUnmount(() => controller?.abort());
 
-  return { items, nextCursor, unreadOnly, loading, loadingMore, loadFirst, loadMore, markRead, markAllRead };
+  return { items, nextCursor, unreadOnly, loading, loadingMore, newCount, loadFirst, loadMore, markRead, markAllRead };
 }

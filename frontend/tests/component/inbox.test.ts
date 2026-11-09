@@ -47,11 +47,11 @@ function api(over: Api = {}): Handler {
   };
 }
 
-async function mountView(handler: Handler) {
+async function mountView(handler: Handler, attachTo: Element = document.body) {
   const t = makeServices(handler);
   t.signIn();
   const router = createAppRouter(createMemoryHistory(), () => t.services.store.read(), routes);
-  const wrapper = mount(NotificationsView, { attachTo: document.body, global: { plugins: [router], provide: { [ServicesKey as symbol]: t.services } } });
+  const wrapper = mount(NotificationsView, { attachTo, global: { plugins: [router], provide: { [ServicesKey as symbol]: t.services } } });
   await flushPromises();
   return { ...t, wrapper };
 }
@@ -277,8 +277,20 @@ describe('marking as read', () => {
   });
 });
 
-describe('inbox and the poller', () => {
-  it('reloads the first page when the count goes up', async () => {
+describe('new notifications while the inbox is open', () => {
+  const liveRegion = (wrapper: ReturnType<typeof mount>) => wrapper.find('[aria-live="polite"]');
+  const refreshButton = (wrapper: ReturnType<typeof mount>) => wrapper.findAll('button').find(b => b.text().includes('Refresh'));
+  const twoPages = api({ pages: path => (path.includes('cursor=') ? { items: [item(2)], nextCursor: null } : { items: [item(1)], nextCursor: 'c' }) });
+
+  it('has the live region ready before anything arrives, with no button', async () => {
+    const { wrapper } = await mountView(api());
+
+    expect(liveRegion(wrapper).exists()).toBe(true);
+    expect(refreshButton(wrapper)).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it('does not reload the list when the count goes up', async () => {
     const { wrapper, services, calls } = await mountView(api());
     services.unread.apply({ unread: 1, capped: false }, 'poll');
     await flushPromises();
@@ -287,21 +299,165 @@ describe('inbox and the poller', () => {
     services.unread.apply({ unread: 2, capped: false }, 'remote');
     await flushPromises();
 
-    expect(lists(calls)).toHaveLength(before + 1);
+    expect(lists(calls)).toHaveLength(before);
     wrapper.unmount();
   });
 
-  it('does not reload when the count goes down or stays', async () => {
-    const { wrapper, services, calls } = await mountView(api());
-    services.unread.apply({ unread: 5, capped: false }, 'poll');
+  it('keeps pages loaded with Load more when the count goes up', async () => {
+    const { wrapper, services } = await mountView(twoPages);
+    services.unread.apply({ unread: 1, capped: false }, 'poll');
+    await button(wrapper, 'Load more')!.trigger('click');
     await flushPromises();
-    const before = lists(calls).length;
+    expect(wrapper.findAll('h2')).toHaveLength(2);
+
+    services.unread.apply({ unread: 2, capped: false }, 'poll');
+    await flushPromises();
+
+    expect(wrapper.findAll('h2').map(h => h.text())).toEqual(['Alert 1', 'Alert 2']);
+    wrapper.unmount();
+  });
+
+  it('keeps focus where it was when the count goes up', async () => {
+    const { wrapper, services } = await mountView(api());
+    services.unread.apply({ unread: 1, capped: false }, 'poll');
+    const check = wrapper.find('input[type="checkbox"]').element as HTMLInputElement;
+    check.focus();
+
+    services.unread.apply({ unread: 2, capped: false }, 'poll');
+    await flushPromises();
+
+    expect(document.activeElement).toBe(check);
+    wrapper.unmount();
+  });
+
+  it('offers a refresh button inside the live region, in the singular', async () => {
+    const { wrapper, services } = await mountView(api());
+    services.unread.apply({ unread: 1, capped: false }, 'poll');
+
+    services.unread.apply({ unread: 2, capped: false }, 'poll');
+    await flushPromises();
+
+    expect(liveRegion(wrapper).find('button').text()).toBe('1 new notification — Refresh');
+    wrapper.unmount();
+  });
+
+  it('counts how many arrived, in the plural', async () => {
+    const { wrapper, services } = await mountView(api());
+    services.unread.apply({ unread: 1, capped: false }, 'poll');
+
+    services.unread.apply({ unread: 4, capped: false }, 'poll');
+    await flushPromises();
+
+    expect(liveRegion(wrapper).find('button').text()).toBe('3 new notifications — Refresh');
+    wrapper.unmount();
+  });
+
+  it('adds up successive arrivals', async () => {
+    const { wrapper, services } = await mountView(api());
+    services.unread.apply({ unread: 1, capped: false }, 'poll');
+
+    services.unread.apply({ unread: 3, capped: false }, 'poll');
+    services.unread.apply({ unread: 4, capped: false }, 'remote');
+    await flushPromises();
+
+    expect(refreshButton(wrapper)!.text()).toBe('3 new notifications — Refresh');
+    wrapper.unmount();
+  });
+
+  it('measures each arrival from the latest count, including after a decrease', async () => {
+    const { wrapper, services } = await mountView(api());
+    services.unread.apply({ unread: 5, capped: false }, 'poll');
+
+    services.unread.apply({ unread: 2, capped: false }, 'poll');
+    services.unread.apply({ unread: 3, capped: false }, 'poll');
+    await flushPromises();
+
+    expect(refreshButton(wrapper)!.text()).toBe('1 new notification — Refresh');
+    wrapper.unmount();
+  });
+
+  it('counts reaching the cap as at least one new notification', async () => {
+    const { wrapper, services } = await mountView(api());
+    services.unread.apply({ unread: 1000, capped: false }, 'poll');
+
+    services.unread.apply({ unread: 1000, capped: true }, 'poll');
+    await flushPromises();
+
+    expect(refreshButton(wrapper)!.text()).toBe('1 new notification — Refresh');
+    wrapper.unmount();
+  });
+
+  it('shows no button when the count goes down or stays', async () => {
+    const { wrapper, services } = await mountView(api());
+    services.unread.apply({ unread: 5, capped: false }, 'poll');
 
     services.unread.apply({ unread: 5, capped: false }, 'poll');
     services.unread.apply({ unread: 4, capped: false }, 'poll');
     await flushPromises();
 
-    expect(lists(calls)).toHaveLength(before);
+    expect(refreshButton(wrapper)).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it('reloads the first page only when pressed, then removes the button', async () => {
+    const { wrapper, services, calls } = await mountView(twoPages);
+    services.unread.apply({ unread: 1, capped: false }, 'poll');
+    await button(wrapper, 'Load more')!.trigger('click');
+    await flushPromises();
+    services.unread.apply({ unread: 2, capped: false }, 'poll');
+    await flushPromises();
+    const before = lists(calls).length;
+
+    await refreshButton(wrapper)!.trigger('click');
+    await flushPromises();
+
+    expect(lists(calls)).toHaveLength(before + 1);
+    expect(lists(calls).at(-1)!.path).toBe('/api/notifications?limit=20');
+    expect(refreshButton(wrapper)).toBeUndefined();
+    expect(wrapper.findAll('h2').map(h => h.text())).toEqual(['Alert 1']);
+    wrapper.unmount();
+  });
+
+  it('moves focus to the heading after refreshing, since the button is gone', async () => {
+    const main = document.createElement('main');
+    document.body.append(main);
+    const { wrapper, services } = await mountView(api(), main);
+    services.unread.apply({ unread: 1, capped: false }, 'poll');
+    services.unread.apply({ unread: 2, capped: false }, 'poll');
+    await flushPromises();
+
+    await refreshButton(wrapper)!.trigger('click');
+    await flushPromises();
+    await nextTick();
+
+    expect(document.activeElement?.tagName).toBe('H1');
+  });
+
+  it('starts counting again after a refresh', async () => {
+    const { wrapper, services } = await mountView(api());
+    services.unread.apply({ unread: 1, capped: false }, 'poll');
+    services.unread.apply({ unread: 3, capped: false }, 'poll');
+    await flushPromises();
+    await refreshButton(wrapper)!.trigger('click');
+    await flushPromises();
+
+    services.unread.apply({ unread: 4, capped: false }, 'poll');
+    await flushPromises();
+
+    expect(refreshButton(wrapper)!.text()).toBe('1 new notification — Refresh');
+    wrapper.unmount();
+  });
+
+  it('clears the button when the filter reloads the list', async () => {
+    const { wrapper, services } = await mountView(api());
+    services.unread.apply({ unread: 1, capped: false }, 'poll');
+    services.unread.apply({ unread: 2, capped: false }, 'poll');
+    await flushPromises();
+
+    await wrapper.find('input[type="checkbox"]').setValue(true);
+    await flushPromises();
+
+    expect(refreshButton(wrapper)).toBeUndefined();
     wrapper.unmount();
   });
 

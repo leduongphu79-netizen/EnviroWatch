@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, watch } from 'vue';
+import { computed, nextTick, onMounted, watch } from 'vue';
 import type { NotificationItem } from '../api/types';
+import { focusMainHeading } from '../app/routeAnnouncer';
 import { useServices } from '../app/services';
 import FeedbackBlock from '../components/FeedbackBlock.vue';
 import { useFeedback } from '../composables/useFeedback';
@@ -9,10 +10,19 @@ import { formatDateTime } from '../data/format';
 
 const { clock } = useServices();
 const feedback = useFeedback(clock);
-const { items, nextCursor, unreadOnly, loading, loadingMore, loadFirst, loadMore, markRead, markAllRead } = useInbox(error => feedback.report(error));
+const { items, nextCursor, unreadOnly, loading, loadingMore, newCount, loadFirst, loadMore, markRead, markAllRead } = useInbox(error => feedback.report(error));
 
 onMounted(() => void loadFirst());
 watch(unreadOnly, () => void loadFirst());
+
+const newLabel = computed(() => `${newCount.value} new notification${newCount.value === 1 ? '' : 's'} — Refresh`);
+
+async function showNew(): Promise<void> {
+  await loadFirst();
+  // Nut vua bien mat: dua focus ve dau trang thay vi de roi ve body.
+  await nextTick();
+  focusMainHeading();
+}
 
 function severityLabel(item: NotificationItem): string {
   return item.severity === 'critical' ? 'Critical' : 'Warning';
@@ -26,6 +36,10 @@ function severityLabel(item: NotificationItem): string {
   <div class="toolbar">
     <label><input v-model="unreadOnly" type="checkbox" /> Unread only</label>
     <button type="button" class="button button-quiet" :disabled="items.length === 0 || feedback.blocked.value" @click="markAllRead">Mark all as read</button>
+  </div>
+
+  <div class="new-items" aria-live="polite">
+    <button v-if="newCount > 0" type="button" class="button" @click="showNew">{{ newLabel }}</button>
   </div>
 
   <p v-if="loading" class="muted" role="status">Loading…</p>
@@ -56,6 +70,10 @@ function severityLabel(item: NotificationItem): string {
   gap: 12px;
   align-items: center;
   justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.new-items {
   margin-bottom: 12px;
 }
 

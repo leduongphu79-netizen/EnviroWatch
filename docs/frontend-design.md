@@ -433,7 +433,7 @@ Sau đăng ký (`201`, không có token): chuyển sang `/login` với email đi
 - Lưu `ew.unread.lastPollAt` trong `localStorage`. Tab mới làm đại diện chỉ chờ phần còn lại của 60 s; chuyển qua lại giữa các tab không tạo chùm yêu cầu.
 - Khi tab hiện lại: thăm dò ngay nếu lần trước đã quá 60 s.
 - Sau khi đánh dấu đã đọc: cập nhật số tại chỗ, phát qua kênh, lần thăm dò sau sẽ đối chiếu.
-- Số **tăng** và hộp thư đang mở → tải lại trang đầu (không dùng cursor cũ).
+- Số **tăng** và hộp thư đang mở → hiện nút "N new notifications — Refresh" trong vùng `aria-live="polite"`; danh sách chỉ tải lại khi người dùng bấm (quyết định mới, §14.8).
 - `capped: true` → hiện "1000+".
 
 ### 5.3 429 và lỗi
@@ -1012,7 +1012,7 @@ Lần chạy đầu có 91 đột biến, 6 sống:
 | §5.1 | Tin số kèm `userId`, tab khác người bỏ qua | Không cho số của người này lọt sang người kia |
 | §5.2 | Có thêm mốc thăm dò trong bộ nhớ | Lỗi ở §14.4 |
 | §4.5 | Khi đổi người hoặc đăng xuất, xóa thêm `ew.unread.lastPollAt` | Người mới không phải chờ chu kỳ của người cũ |
-| §5.2 | Số tăng khi đang ở hộp thư thì tải lại trang đầu, nên các trang đã "Load more" bị thu lại | Đúng thiết kế, nhưng cần xem có khó chịu không |
+| §5.2 | **Đã thay bằng quyết định mới (chủ dự án, 2026-11-09):** số tăng khi đang ở hộp thư KHÔNG tự tải lại. Hiện nút "N new notifications — Refresh" trong vùng `aria-live="polite"`; danh sách, các trang đã "Load more", vị trí cuộn và focus chỉ đổi khi người dùng bấm | Bản trước tự tải lại trang đầu nên làm mất các trang đã mở |
 | §3.1 | `e2e/env.d.ts` tự khai báo phần Node cần dùng | Không có `@types/node` trong danh sách duyệt |
 | Quét mã | Thêm quy tắc cấm `console.*` trong `src/`; "không import Vue" mở rộng sang `notifications/` | Bổ sung cho quy tắc không log khóa |
 | S8 | Dòng của chính mình và của admin hiện "Server only" | Chỉ là gợi ý; lỗi 409 từ server vẫn được xử lý và có test |
