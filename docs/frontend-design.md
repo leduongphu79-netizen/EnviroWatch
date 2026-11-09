@@ -1113,7 +1113,7 @@ Log của container frontend (219 dòng, gồm các URL `/login?redirect=...`, `
 
 ### 15.8 Trái dự đoán
 
-1. **nginx không nén.** JS đi trên đường truyền là bản gốc: entry 69.896 byte, không có `Content-Encoding`. JS ban đầu thực tế khoảng **130 KB**, không phải 48 KB. Ngân sách 80 KB gzip đạt theo cách đo, nhưng trình duyệt chưa nhận được lợi ích đó. Đề xuất: thêm `gzip on` cho JS / CSS vào `default.conf` (chưa làm vì ngoài phạm vi; sửa phải build lại image).
+1. **nginx không nén.** JS đi trên đường truyền là bản gốc: entry 69.896 byte, không có `Content-Encoding`. JS ban đầu thực tế khoảng **130 KB**, không phải 48 KB. Ngân sách 80 KB gzip đạt theo cách đo, nhưng trình duyệt chưa nhận được lợi ích đó. **Đã xử lý, xem §15.11.**
 2. **Ổ C không đổi** dù dự đoán mất khoảng 550 MB. Dữ liệu tăng nằm trong ổ ảo của Docker, vốn còn chỗ trống, nên không hiện ra ở ổ C; `docker system df` tăng khoảng 606 MB. Build tiếp có thể làm ổ ảo phình và ổ C giảm đột ngột.
 3. **`/nope.js` ở gốc trả 200 `index.html`.** Chỉ `/assets/*` có `=404`. File thiếu có đuôi ở gốc rơi vào SPA fallback. Hiện vô hại vì mọi file build đều nằm trong `/assets/`.
 4. **Image 90,8 MB**, lớn hơn ước lượng 65 MB ở §7.4.
@@ -1126,3 +1126,17 @@ Log của container frontend (219 dòng, gồm các URL `/login?redirect=...`, `
 ### 15.10 Vẫn **[chưa kiểm]**
 
 CSP do trình duyệt áp (B12, điều kiện của Q9); toàn bộ e2e B1–B15; uPlot vẽ thật; Leaflet có bố cục; tile OSM; `FakeIdentity` so với service thật; queue RabbitMQ.
+
+### 15.11 Bổ sung trước 3b: nén gzip
+
+`default.conf` bật `gzip on`, `gzip_vary on`, `gzip_min_length 1024`, `gzip_types` cho CSS, JS, JSON, SVG (`text/html` luôn được nén khi `gzip on`, liệt kê lại sẽ bị nginx cảnh báo). Build lại chỉ image frontend (12 s), recreate chỉ `frontend`.
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Gửi `Accept-Encoding: gzip` | `Content-Encoding: gzip`, `Vary: Accept-Encoding` |
+| Không gửi | Không nén |
+| 6 đường của 3a, cả có và không gửi `Accept-Encoding` (12 lượt) | CSP, nosniff, X-Frame-Options, Referrer-Policy, cache header đầy đủ; 0 sai |
+| JS ban đầu trên đường truyền | Không gzip 130,37 KB; **có gzip 47,65 KB** |
+| `index.html` (489 byte) | Không nén vì dưới `gzip_min_length` |
+| Log nginx | 0 dòng warn trở lên |
+

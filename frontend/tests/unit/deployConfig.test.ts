@@ -100,6 +100,19 @@ describe('nginx server', () => {
     expect(defaultConf).toMatch(/server_tokens off;/);
   });
 
+  it('compresses text assets, with Vary so caches keep both forms', () => {
+    expect(defaultConf).toMatch(/^\s*gzip on;/m);
+    expect(defaultConf).toMatch(/^\s*gzip_vary on;/m);
+    expect(defaultConf).toMatch(/^\s*gzip_min_length \d+;/m);
+    const types = /gzip_types ([^;]+);/.exec(defaultConf)![1]!.split(/\s+/);
+    for (const type of ['text/css', 'application/javascript', 'application/json', 'image/svg+xml']) {
+      expect(types).toContain(type);
+    }
+
+    // Luon duoc nen khi gzip on; liet ke lai se bi nginx canh bao.
+    expect(types).not.toContain('text/html');
+  });
+
   it('includes the security headers in every location, since add_header is not inherited', () => {
     expect(locations).toHaveLength(3);
     for (const location of locations) {
