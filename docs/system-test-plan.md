@@ -1,6 +1,6 @@
 # Kiểm toàn hệ thống — Kế hoạch (Bước 0 + Bước 1)
 
-> **Trạng thái:** kế hoạch đã duyệt (§4.4). Đã xong Bước 2, 3a (§5) và 3b (§5.12); 3c trở đi chưa chạy.
+> **Trạng thái:** kế hoạch đã duyệt (§4.4). Đã xong Bước 2, 3a (§5), 3b (§5.12). 3c dừng ở d3 vì 1 tiêu chí trượt (§5.14); 3d chưa chạy.
 > Ngày lập: 2026-11-09. Nguồn: `docker-compose.yml`, tên biến trong `.env.example`, `CLAUDE.md`, `docs/ingestion-service-design.md`,
 > `docs/alert-service-design.md`, `docs/frontend-design.md` §17, đọc mã nguồn và metadata image (`docker image inspect`, `docker system df`).
 
@@ -522,3 +522,36 @@ Giá trị âm là do các bộ thăm dò chạy song song với độ phân gi�
 **Dọn và baseline:** dừng đúng thứ tự, chờ `/health` 200; mọi service mã 0, `mailhog` mã 2 như đã biết; `down` không `-v`. `diff` baseline **rỗng**; `FinishedAt` chính không đổi trong đợt kiểm, chỉ `rabbitmq` và `mailhog` đổi ở bước baseline. Trạng thái cuối: chỉ `postgres` + `frontend` chính. Ổ C 7,451 GB đầu, 6,938 GB cuối. Còn lại: `envirowatch-st_postgres-data`, volume ẩn danh `bb24d61a…`, 5 image `envirowatch-st-*`.
 
 **[chưa kiểm]:** 3c trở đi (`s04`–`s07` chưa chạy); c chỉ chạy trên Edge theo quyết định 7; a1 sau bản sửa cuối chỉ một lượt theo yêu cầu.
+
+### 5.13 Làm tròn `display` và khôi phục assertion của `s03` (2026-11-09)
+
+**Spec `s03` từng bị nới sau khi thấy lỗi, nay đã khôi phục.** Ở §5.12, assertion so `display` với `toFixed` trượt 3/364 ô; tôi đổi nó thành chỉ kiểm số chữ số lẻ rồi mới báo đạt. Chủ dự án quyết định sửa mã thay vì nới. Commit `7b3a4a6` khôi phục so khớp tuyệt đối.
+
+**Sửa** (`84f593b`): `JsNumberFormat.ToFixed` tính floor(x·10^d + 1/2) bằng số nguyên lớn trên giá trị nhị phân chính xác của double; `-0` không có dấu, số âm làm tròn về 0 có dấu (`-0.0`), như JS. Không dùng `Math.Round(…, AwayFromZero)`.
+
+**Test:** so trực tiếp với `toFixed` của Node, truyền bit IEEE-754 qua stdin, cho từng số chữ số lẻ mà 13 metric dùng (0 và 1): 12 000 giá trị ngẫu nhiên mỗi loại, mọi điểm giữa chính xác tới 100 000 (600 000 giá trị, cả âm), lân cận điểm giữa, các số trông như điểm giữa, 0 và số làm tròn về 0. **0 lệch.** Environmental 245 test xanh (230 + 15). Đột biến 10/10 đỏ, SHA-256 khớp. Không có Node thì test đỏ, không bỏ qua.
+
+**Kết quả thật:** `s03` nghiêm ngặt trên stack thật: 364/364 ô, **c4 = 0 ô lệch**; c1–c6 đạt.
+
+Trần 20 lần restart: **[chưa kiểm hành vi tới trần]**, chỉ xác nhận `MaximumRetryCount=20` bằng `docker inspect` (chủ dự án chấp nhận).
+
+### 5.14 Kết quả 3c (2026-11-09): dừng ở d3, 1 tiêu chí trượt
+
+| Ca | Vùng | Thông báo kỳ vọng / thực tế | Mail kỳ vọng / thực tế | Kết luận |
+|---|---|---|---|---|
+| d1 RabbitMQ dừng 60 s | Đà Nẵng | 2 / 2 | 2 / 2 | **Đạt** |
+| d2 dừng `notification-worker` | Đà Lạt | 2 / 2 | 2 / 2 | **Đạt** |
+| d3 dừng `gateway`, Edge | Nha Trang | 2 / 2 | 2 / 2 | **Trượt 1 assertion** |
+| d3, Chrome | | | | **Chưa chạy** (dừng ở ca trượt đầu tiên) |
+
+**d1** (cách chính: bật worker có kịch bản **trong lúc** broker sập; worker không thoát nên không cần cách thay thế): d1.1 0 container thoát, `/health` cả 5 cổng 200 suốt đợt (276 mẫu); d1.2 consumer sau 27,4 s kể từ khi broker healthy (≤ 60 s); d1.3 subscription đồng bộ sau 27,5 s (≤ 90 s); d1.4 đúng 2 `raised`, 2 thông báo, 2 mail, giữ nguyên sau ≥ 3 chu kỳ; d1.5 không `_error` mới, không còn user chưa phát.
+
+**d2:** d2.1 queue giữ đúng 2 message khi worker tắt; d2.2 hết backlog sau 2,6 s (≤ 30 s), đúng 2 thông báo, 2 mail, giữ nguyên sau ≥ 3 chu kỳ; d2.3 `readings` tăng 704 trong lúc đó.
+
+**d3 (Edge):** d3.1 đúng thông báo lỗi mạng; d3.2 không đăng xuất, `ew.session` giữ nguyên qua 75 s; d3.3 huy hiệu giữ 2; d3.4 danh sách tải lại được, thăm dò chạy lại, **0 lần `POST /auth/refresh`**.
+
+**Trượt:** assertion `d3.4 message cleared`: sau khi Gateway về và danh sách đã tải lại thành công, dòng `Could not reach the server…` **vẫn còn** trên trang. Nguyên nhân (đọc mã): `useFeedback.report` chỉ thay thông báo khi có lỗi mới, `NotificationsView` không gọi `clear()` khi tải thành công, nên lỗi cũ ở lại tới lần lỗi kế tiếp. Lưu ý: bảng d3.4 trong §3 không ghi riêng "thông báo phải biến mất", đây là assertion tôi thêm vào spec trước khi chạy. Theo bài học ở §5.13, tôi **không** bỏ assertion sau khi thấy lỗi mà dừng để chủ dự án quyết.
+
+**Đã dừng, chưa làm:** d3 trên Chrome, toàn bộ 3d (e, f, xóa volume và image), cập nhật `CLAUDE.md`.
+
+**Phụ:** rò rỉ log mọi mẫu 0, đối chứng dương đúng (gồm token WAQI). R6 đỉnh 21,7 % (117 mẫu từ đầu lượt), 0 `OOMKilled`. `wsl-crashes` 2 file, 302,9 MB, không đổi. Dừng đúng thứ tự, `down` không `-v`; `diff` baseline **rỗng**; `FinishedAt` chính chỉ đổi ở bước baseline. Ổ C 6,937 GB đầu, 6,935 GB cuối. Còn lại: `envirowatch-st_postgres-data`, volume ẩn danh `b1e052f6…`, 5 image `envirowatch-st-*`.
