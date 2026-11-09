@@ -211,8 +211,9 @@ CORS của Gateway chỉ cho đúng một origin `http://localhost:5173`: đổi
    bảo mỗi service có DB riêng về mặt schema isolation. Production có thể split
    sau mà không đổi code (chỉ đổi connection string).
 2. **Ingestion và Alert không expose HTTP** — chúng chỉ cần kết nối RabbitMQ qua MassTransit.
-   Health check được bỏ qua ở lớp HTTP; thay vào đó container sẽ crash + restart
-   nếu bus không kết nối được. **Ngoại lệ: Notification.Worker** nay là host Web (SDK
+   Health check được bỏ qua ở lớp HTTP. Mất broker thì MassTransit tự nối lại, container không thoát; lỗi lúc khởi động
+   (ví dụ Postgres chưa sẵn sàng) làm process thoát và `restart: on-failure` bật lại (6 service ứng dụng; không áp cho
+   `postgres`, `rabbitmq`, `mailhog`, `frontend`). **Ngoại lệ: Notification.Worker** nay là host Web (SDK
    `Microsoft.NET.Sdk.Web`) vì có API đọc thông báo in-app và là chủ duy nhất của `notification_db`;
    tên project giữ nguyên `EnviroWatch.Notification.Worker`, image vẫn `aspnet:10.0` (mục Notification API).
 3. **MassTransit transport là RabbitMQ** (không in-memory). Ngay cả trong dev,
@@ -319,7 +320,7 @@ dotnet build
 dotnet test
 ```
 
-Số test .NET (đếm lại 2026-11-08, tất cả xanh; tổng **1774**; không có commit .NET nào sau mốc đó), cộng frontend (`npm test`, chạy lại 2026-11-09): **tổng 2573**.
+Số test .NET (đếm lại 2026-11-08, tất cả xanh, cộng 16 test Ingestion ngày 2026-11-09 chỉ chạy lại project đó; tổng **1790**), cộng frontend (`npm test`, chạy lại 2026-11-09): **tổng 2589**.
 
 | Project | Số test | Cần chạy sẵn |
 |---|---|---|
@@ -329,7 +330,7 @@ Số test .NET (đếm lại 2026-11-08, tất cả xanh; tổng **1774**; khôn
 | `EnviroWatch.IntegrationTests` | 190 | `postgres` |
 | `EnviroWatch.Environmental.Api.Tests` | 226 | `postgres` |
 | `EnviroWatch.Alert.Worker.Tests` | 68 | `postgres`, `rabbitmq` |
-| `EnviroWatch.Ingestion.Worker.Tests` | 106 | không |
+| `EnviroWatch.Ingestion.Worker.Tests` | 122 | không |
 | `frontend` (Vitest, không thuộc `dotnet test`) | 799 | không |
 
 Mọi test dùng database / vhost riêng và tự dọn, không chạm dữ liệu của service đang chạy.
@@ -376,7 +377,7 @@ Thiết kế đầy đủ: `docs/alert-service-design.md`. Nguồn tham chiếu 
 Thiết kế + mọi quyết định đã chốt: `docs/ingestion-service-design.md` (§10). Nguồn tham chiếu:
 `prototype/src/adapters/*`, `ingestor.js`, `metrics.js`, `store.js`.
 
-- **Project test: `EnviroWatch.Ingestion.Worker.Tests`** — 106 test, **không gọi mạng thật, không
+- **Project test: `EnviroWatch.Ingestion.Worker.Tests`** — 122 test, **không gọi mạng thật, không
   chạm RabbitMQ** (HTTP qua `StubHttpMessageHandler`, bus qua MassTransit test harness in-memory).
   Gồm cả `RegionCatalogTests` (bảo vệ Contracts) và 25 ca parity simulator khớp tuyệt đối prototype JS.
 - **Cấu trúc:** `Domain/` thuần (`RegionPoller`, `SourcePriority`, `MetricUnits`, `MetricRanges`,
@@ -400,6 +401,7 @@ Thiết kế + mọi quyết định đã chốt: `docs/ingestion-service-design
   |---|---|---|
   | `INGESTION_MODE` | `Simulated` | `Ingestion__Mode` (`Simulated` \| `Live`) |
   | `INGESTION_POLL_INTERVAL` | `00:15:00` | `Ingestion__PollInterval` — giữ ≈ ½ `ALERT_READING_TTL` |
+  | `INGESTION_INITIAL_DELAY` | `00:00:30` (mã mặc định 0) | `Ingestion__InitialDelay` — chờ trước chu kỳ đầu, 0..01:00:00, không ảnh hưởng `--smoke` |
   | **`WAQI_API_KEY`** | rỗng (bỏ qua WAQI) | `Ingestion__Waqi__Token` (tên nội bộ; **tên biến `.env` là `WAQI_API_KEY`**) |
 
   Live + `PollInterval` < 10 phút có thể vượt quota Open-Meteo free (10.000 request/ngày).
@@ -813,6 +815,8 @@ Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đ
 
 ## Giới hạn đã biết
 
+- **Ingestion — chu kỳ đầu ở lần triển khai đầu (H2):** RabbitMQ bỏ âm thầm message không có binding, nên Ingestion nối bus trước Alert / Environmental thì mất cả chu kỳ (đã thấy 0/364, `docs/system-test-plan.md` §5.3). Giảm bằng healthcheck `check_port_connectivity`, `depends_on` và `Ingestion:InitialDelay` (30 s trong compose); đó là khoảng chờ cố định, không bảo đảm queue đã bind.
+- **Ingestion — publish treo khi broker sập (H4, đã chấp nhận):** chu kỳ chờ tới khi broker về (đã đo 108 s), không báo lỗi; số đo mang timestamp lúc bắt đầu poll. Sau đó các chu kỳ dồn chạy sát nhau.
 - **Alert — mất `AlertTriggered` khi publish lỗi sau khi đã ghi DB:** `active_alerts` được ghi trước, publish sau, không có outbox. Publish lỗi thì retry MassTransit thấy alert đã active nên không raise lại, event mất cho tới khi đợt đó resolve. Chưa tái hiện được tất định (`docs/system-test-plan.md` R5).
 - **Alert chưa chặn số đo có timestamp tương lai** (Environmental chặn quá now + 5 phút); Ingestion luôn dùng thời điểm poll nên chỉ
   message thủ công hoặc lệch đồng hồ mới gây ra. Đã thấy thật ở 3c: một message thủ công +10 phút bị Environmental bỏ nhưng nằm trong
@@ -899,4 +903,4 @@ build chết với `NETSDK1064: Package ... was not found`.
 - ~~Gateway: JWT validation + rate limit middleware + introspect API key.~~ **đã xong (Phase 1)** — allowlist 25 route, CORS, header, API key
   (Tầng 2). Về sau: RS256, rate limit nhiều instance, TLS + HSTS, ngoại lệ CSP cho Swagger.
 - ~~Frontend Vue 3 + Vite.~~ **đã xong (Phase 2)**, mục Frontend.
-- **Còn lại:** kiểm toàn hệ thống (mọi container chạy cùng lúc); retention `notifications` và `readings`; EF Core migrations; CI/CD (service `postgres` / `rabbitmq`, thêm frontend); README + sơ đồ kiến trúc; Swagger / OpenAPI; xuất CSV; demo script; xác minh email trước khi dùng SMTP thật; liên kết hủy đăng ký trong mail; health Degraded khi backlog; `AlertResolved` / `activeAlerts` (tùy chọn).
+- **Còn lại:** kiểm toàn hệ thống (mọi container chạy cùng lúc); dọn Phase 3: lỗi khởi động đang thoát mã 139, chưa thành một dòng FTL + mã 1; retention `notifications` và `readings`; EF Core migrations; CI/CD (service `postgres` / `rabbitmq`, thêm frontend); README + sơ đồ kiến trúc; Swagger / OpenAPI; xuất CSV; demo script; xác minh email trước khi dùng SMTP thật; liên kết hủy đăng ký trong mail; health Degraded khi backlog; `AlertResolved` / `activeAlerts` (tùy chọn).
