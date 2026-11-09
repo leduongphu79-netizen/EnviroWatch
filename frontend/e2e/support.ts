@@ -92,6 +92,16 @@ export function publishAlert(slug: string, timestampIso: string, value = 162): v
   execFileSync('node', ['../tools/publish-event.mjs', 'alert', '--region', slug, '--rule', 'aqi-unhealthy', '--value', String(value), '--threshold', '151', '--timestamp', timestampIso], { cwd: '.', stdio: 'pipe' });
 }
 
+export function publishComposite(slug: string, timestampIso: string): void {
+  execFileSync('node', ['../tools/publish-event.mjs', 'composite', '--region', slug, '--rule', 'respiratory-risk', '--cond', 'aqi:162:101', '--cond', 'humidity:92:85', '--timestamp', timestampIso], { cwd: '.', stdio: 'pipe' });
+}
+
+/** Chi doc Postgres de doi chieu giao dien voi du lieu that. Tra ve tung dong, cot cach nhau boi "|". */
+export function db(database: string, sql: string): string[] {
+  const out = execFileSync('docker', ['exec', 'envirowatch-postgres', 'sh', '-c', 'psql -U "$POSTGRES_USER" -d "$0" -At -F "|" -c "$1"', database, sql], { stdio: 'pipe' });
+  return String(out).split(/\r?\n/).filter(line => line !== '');
+}
+
 /** Cap / thu hoi quyen admin bang CLI cua Identity; chi dung cho tai khoan @test.invalid vua tao. */
 export function grantAdmin(email: string): void {
   execFileSync('docker', ['compose', 'run', '--rm', '--no-deps', 'identity-api', '--grant-admin', email], { cwd: '..', stdio: 'pipe' });

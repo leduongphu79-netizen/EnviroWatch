@@ -1,6 +1,6 @@
 # E2E trình duyệt thật (B1–B15, `docs/frontend-design.md` §8.3)
 
-Đã chạy thật ở Bước 3b trên Edge và Chrome, kết quả ở `docs/frontend-design.md` §16. `b12-csp` đạt sau khi thêm `data:` vào `img-src` (§16.11).
+Đã chạy thật ở Bước 3b trên Edge và Chrome, kết quả ở `docs/frontend-design.md` §16. `b12-csp` đạt sau khi thêm `data:` vào `img-src` (§16.11). Spec `c*` là kịch bản Bước 3c (§17), chỉ chạy trên Edge; `c03-new-before-first-poll` hiện **đỏ có chủ đích** (lỗi thật §17.5, chờ quyết định).
 
 ## Điều kiện
 
