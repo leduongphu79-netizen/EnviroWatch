@@ -11,6 +11,8 @@ import { useSession } from '../composables/useSession';
 import { formatDateTime } from '../data/format';
 
 const PAGE_SIZE = 50;
+/** Nguon loi cua viec tai danh sach; loi cua thao tac tren tung dong khong mang nguon. */
+const USERS_LIST = 'admin-users-list';
 
 const { identity, clock } = useServices();
 const { session } = useSession();
@@ -37,12 +39,13 @@ watch(data, value => {
   if (value !== null) {
     rows.value = value.items;
     total.value = value.total;
+    feedback.resolve(USERS_LIST);
   }
 });
 
 watch(loadError, value => {
   if (value !== null) {
-    feedback.report(value);
+    feedback.report(value, USERS_LIST);
   }
 });
 

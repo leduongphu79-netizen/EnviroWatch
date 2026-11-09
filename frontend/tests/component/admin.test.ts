@@ -100,6 +100,90 @@ describe('AdminUsersView list', () => {
   });
 });
 
+describe('errors from loading the list', () => {
+  const alerts = (wrapper: ReturnType<typeof mount>) => wrapper.findAll('[role="alert"]');
+  const page = (...rows: AdminUser[]): Response => jsonResponse({ items: rows, page: 1, pageSize: 50, total: rows.length });
+  const down = () => problem('upstream-unavailable', 502);
+  const slow = () => problem('upstream-timeout', 504);
+  const roleFilter = (wrapper: ReturnType<typeof mount>, value: string) => wrapper.findAll('.filters select')[0]!.setValue(value);
+
+  /** Moi lan tai danh sach lay mot phan hoi theo thu tu; `null` thi cho test tu tra loi. */
+  function scripted(script: Array<(() => Response) | null>, mutate?: Api['mutate']) {
+    const held: Array<(r: Response) => void> = [];
+    let n = 0;
+    const handler: Handler = (path, init) => {
+      if (init.method === 'POST' || init.method === 'PUT') {
+        return mutate ? mutate(path, init) : jsonResponse(user(1));
+      }
+
+      const next = script[n++] ?? null;
+      return next === null ? new Promise<Response>(resolve => held.push(resolve)) : next();
+    };
+    return { held, handler };
+  }
+
+  it('disappears once the list loads again', async () => {
+    const { handler } = scripted([() => page(user(1)), down, () => page(user(2))]);
+    const { wrapper } = await mountView(handler);
+    await roleFilter(wrapper, 'developer');
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(1);
+
+    await roleFilter(wrapper, 'user');
+    await flushPromises();
+
+    expect(alerts(wrapper)).toHaveLength(0);
+    expect(wrapper.find('tbody').text()).toContain('u2@test.invalid');
+    wrapper.unmount();
+  });
+
+  it('stays visible while the next load is running, without flickering', async () => {
+    const { held, handler } = scripted([() => page(user(1)), down, null]);
+    const { wrapper } = await mountView(handler);
+    await roleFilter(wrapper, 'developer');
+    await flushPromises();
+
+    await roleFilter(wrapper, 'user');
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(1);
+
+    held[0]!(page(user(2)));
+    await flushPromises();
+    expect(alerts(wrapper)).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it('a new failure replaces the old message directly', async () => {
+    const { handler } = scripted([() => page(user(1)), down, slow]);
+    const { wrapper } = await mountView(handler);
+    await roleFilter(wrapper, 'developer');
+    await flushPromises();
+    expect(alerts(wrapper)[0]!.text()).toContain('not reachable');
+
+    await roleFilter(wrapper, 'user');
+    await flushPromises();
+
+    expect(alerts(wrapper)).toHaveLength(1);
+    expect(alerts(wrapper)[0]!.text()).toContain('took too long');
+    wrapper.unmount();
+  });
+
+  it('a failed role change stays when the list loads again', async () => {
+    const { handler } = scripted([() => page(user(1)), () => page(user(1))], () => problem('cannot-modify-admin', 409));
+    const { wrapper } = await mountView(handler);
+    await wrapper.find('tbody select').setValue('developer');
+    await flushPromises();
+    expect(alerts(wrapper)[0]!.text()).toContain('server command line');
+
+    await roleFilter(wrapper, 'developer');
+    await flushPromises();
+
+    expect(alerts(wrapper)).toHaveLength(1);
+    expect(alerts(wrapper)[0]!.text()).toContain('server command line');
+    wrapper.unmount();
+  });
+});
+
 describe('changing a role', () => {
   it('sends the new role and updates the row', async () => {
     const { wrapper, calls } = await mountView(api());
