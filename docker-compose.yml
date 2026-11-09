@@ -195,6 +195,19 @@ services:
       notification-worker: { condition: service_started }
     networks: [envirowatch]
 
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        # Nguon duy nhat cho ca bundle lan connect-src cua CSP. Doi thi phai build lai.
+        VITE_API_BASE_URL: ${FRONTEND_API_ORIGIN:-http://localhost:5000}
+    container_name: envirowatch-frontend
+    ports:
+      # Doi cong nay thi phai doi ca GATEWAY_CORS_ORIGIN.
+      - "${FRONTEND_PORT:-5173}:8080"
+    networks: [envirowatch]
+
 volumes:
   postgres-data:
 
