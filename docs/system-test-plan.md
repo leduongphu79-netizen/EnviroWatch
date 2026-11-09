@@ -1,6 +1,6 @@
 # Kiểm toàn hệ thống — Kế hoạch (Bước 0 + Bước 1)
 
-> **Trạng thái:** chỉ là kế hoạch, chờ duyệt. Chưa chạy container nào cho phần này, chưa đổi compose / `.env`, chưa build image.
+> **Trạng thái:** kế hoạch đã duyệt (§4.4). Đã xong Bước 2 và 3a (§5); 3b trở đi chưa chạy.
 > Ngày lập: 2026-11-09. Nguồn: `docker-compose.yml`, tên biến trong `.env.example`, `CLAUDE.md`, `docs/ingestion-service-design.md`,
 > `docs/alert-service-design.md`, `docs/frontend-design.md` §17, đọc mã nguồn và metadata image (`docker image inspect`, `docker system df`).
 
@@ -325,3 +325,88 @@ Chỉ kiểm nếu có mạng. WAQI là tùy chọn: kiểm set / not-set **tron
 - **d1:** nếu `ingestion-worker` thoát khi được bật lúc broker sập, ghi đó là phát hiện, rồi dùng cách khác: bật worker (có kịch bản) **sau** khi broker về, và chỉ đổi subscription trong lúc broker sập. Báo rõ đã dùng cách nào.
 - **R6:** theo dõi `docker stats` mỗi 5 s; `OOMKilled` hoặc bộ nhớ > 90 % thì DỪNG đợt kiểm.
 - **Ổ C:** đo trước và sau mỗi bước; dưới 5,5 GB tạm dừng và báo; dưới 5 GB DỪNG.
+
+## 5. Kết quả 3a (2026-11-09)
+
+Project `envirowatch-st`, cổng mặc định, 10 container chính đã dừng. Image: `envirowatch-st-alert-worker` 361,6 MB, `-environmental-api` 360,8 MB, `-ingestion-worker` 351,9 MB (build lại từ HEAD, dùng chung lớp với image chính); Gateway / Identity / Notification / Frontend dùng lại image chính. Biến chu kỳ: `INGESTION_POLL_INTERVAL=00:01:00`.
+
+### 5.1 Tổng hợp theo tiêu chí
+
+| Mã | Tiêu chí (đặt trước) | Lượt 1 | Lượt 2 | Lượt 3 | Kết luận |
+|---|---|---|---|---|---|
+| a1.1 | 5 `/health` 200 ≤ 120 s | 19,0 s | 20,4 s | 19,9 s | **Đạt** |
+| a1.2 | 0 container thoát trong 180 s | 0 | 0 | 0 | **Đạt** |
+| a1.3 | Đủ 4 database và bảng | đủ | đủ | đủ | **Đạt** |
+| a1.4 | 4 queue có ≥ 1 consumer | có | có | có | **Đạt** |
+| a1.5 | Chu kỳ 1: `readings` = `region_readings` = 364 | **0 / 0** | 364 / 364 | 364 / 364 | **Trượt 1/3** |
+| a2 | Tự phục hồi ≤ 60 s sau khi Postgres healthy | 4/4 thoát, không phục hồi | | | **Trượt** |
+| a3 | 0 thoát; consumer ≤ 60 s; chu kỳ kế đủ 364 | 0 thoát; 40,7 s; 364 | | | **Đạt** |
+| a4 | 502 / 503 sạch; route ≤ 15 s; Gateway không restart | 502 sạch; 61 / 117 ms; không restart | | | **Đạt** |
+
+`s01-cold-start` (Edge) đạt cả 3 lượt. a1.5 trượt không làm vô hiệu bước sau (chu kỳ 2 lấp đủ dữ liệu), nên theo quyết định 5 đã chạy tiếp. Không sửa mã.
+
+### 5.2 Thời gian khởi động (ms kể từ lệnh `up`)
+
+| Mốc | Lượt 1 | Lượt 2 | Lượt 3 |
+|---|---|---|---|
+| Postgres `healthy` | 7 517 | 6 934 | 7 727 |
+| RabbitMQ `healthy` | 7 767 | 8 260 | 8 238 |
+| RabbitMQ thật sự nghe AMQP | ≈ 16 300 | 16 669 | 17 526 |
+| `frontend` `/health` 200 | 1 868 | 2 141 | 2 137 |
+| `gateway` | 10 762 | 10 997 | 11 297 |
+| `identity-api` | 19 043 | 18 794 | 19 904 |
+| `environmental-api` | 18 790 | 19 059 | 19 120 |
+| `notification-worker` | 18 538 | 20 364 | 19 904 |
+| Chu kỳ Ingestion đầu (thời lượng) | 7 413 | 17 710 | 18 699 |
+
+Trước khi có bus, `identity-api`, `environmental-api`, `notification-worker` trả `/health` 503 (`masstransit-bus` chưa sẵn sàng) trong khoảng 7 s, rồi 200. Lượt 1 không đo trực tiếp được mốc AMQP (số ≈ suy từ log).
+
+### 5.3 Phát hiện
+
+| # | Trạng thái | Bằng chứng |
+|---|---|---|
+| **H1** (`pg_isready` qua socket lúc init) | **Không xảy ra (0/3)**, cơ chế có thật | Cửa sổ socket-có / TCP-không đo được cả 3 lượt (273, 272, 237 ms), nhưng `healthy` đều đến sau khi TCP sẵn sàng (cách ≥ 2,3 s), nhờ lần thăm dò đầu ở khoảng +5 s. Log Postgres: đúng 2 dòng "ready", 4 database. Đĩa chậm hơn thì biên này thu hẹp: [chưa kiểm] |
+| **H2** (mất chu kỳ đầu) | **Xác nhận (1/3)**, mất **toàn bộ** | Lượt 1 Ingestion nối bus lúc 11:37:56, 4 service còn lại 11:37:58; publish xong 364 khi chưa có binding: 0 dòng. Lượt 2, 3 Ingestion nối sau cùng: đủ 364. Với chu kỳ mặc định 15 phút, bản đồ trống tới lần poll kế (suy ra, chưa đo ở 15 phút). Chỉ lần triển khai đầu: queue durable còn lại về sau |
+| **H3** (mất `AlertTriggered` đầu tiên) | **Không xảy ra (0/3)** | Alert publish / Notification nhận (đếm log): 5/5, 5/5, 5/5. Khoảng hở vẫn còn về lý thuyết: [chưa kiểm] |
+| **H4** (publish treo khi broker sập) | **Xác nhận** | a3: chu kỳ đầu kéo dài **108 214 ms** chờ broker, 0 lỗi theo vùng. Sau khi broker về, 3 chu kỳ liền trong 14 s (11:55:31, :33, :45), `readings` +1456 = 4 × 364, không mất. Timestamp chu kỳ treo là lúc bắt đầu poll (đọc mã), tức cũ khoảng 108 s |
+| **R4** (không `restart:`, bootstrapper không retry) | **Xác nhận** | a2: 4/4 thoát **mã 139** sau 7,4–7,9 s (`Name or service not known` → `Unhandled exception` ở bootstrapper). Postgres `healthy` lúc 68,3 s; tới 150 s vẫn `exited`. Bật tay: `/health` 200 sau 3,3–3,9 s, đủ consumer, không mất gì. CLAUDE.md (quyết định 2) viết "crash + restart" là **chưa đúng** với compose hiện tại |
+| **Mới: healthcheck RabbitMQ sớm hơn AMQP** | **Xác nhận (3/3)** | `rabbitmq-diagnostics ping` báo `healthy` ở khoảng 8 s, cổng 5672 mở ở khoảng 16,7–17,5 s (cách 8–9 s). `depends_on: service_healthy` vì vậy không bảo đảm broker nhận kết nối; service sống được nhờ MassTransit retry, nhưng đây chính là điều kiện để H2 xảy ra |
+
+**R2:** lệch đồng hồ VM Docker so với máy chủ **+45 ms** (7 mẫu, 44–72 ms). **R6:** tổng bộ nhớ các container test đỉnh **19,7 %** (154 mẫu mỗi 5 s), 0 `OOMKilled`, không kích hoạt điểm DỪNG.
+
+### 5.4 Điểm trái dự đoán
+
+| # | Nội dung |
+|---|---|
+| 1 | a1.5 mất trọn 364 chứ không phải một phần, và chỉ 1/3 lượt: thứ tự nối bus phụ thuộc thời điểm retry |
+| 2 | `/health` trả 503 suốt lúc bus chưa nối (a3: tới 107–112 s). `CLAUDE.md` ghi `/health` của Identity vẫn `Healthy` khi RabbitMQ sập; đó là ca broker sập **sau** khi đã chạy, cần đối chiếu ở d1 |
+| 3 | Thoát mã 139, không phải 1, khi bootstrap lỗi; không có dòng FTL có cấu trúc (khác với kiểm cấu hình lúc khởi động) |
+| 4 | Log ồn: 4 136–4 497 dòng trong 3 phút cho 3 service, chủ yếu stack trace retry bus và health check trong khoảng 10 s đầu |
+| 5 | Gateway trả 502 **chậm** khi backend tắt: 2,3–2,7 s (Environmental), 3,9–4,0 s (Identity), không tức thì; không rõ thành phần nào (DNS?). Lần đo đầu của a4 dùng timeout client 3 s nên không thấy mã của route Identity; đã đo lại 4 lần mỗi route với timeout 15 s |
+| 6 | Dòng `ERR Unhandled exception on /health` duy nhất (lượt 2) là do trình lấy mẫu tự hủy request sau 220 ms, không phải lỗi service |
+| 7 | Ổ C giảm 0,287 GB đúng trong a2 (7,435 → 7,148) nhưng `docker_data.vhdx` không đổi (11,02 GB), `.tmp` 15 MB: **chưa rõ nguyên nhân** |
+
+Đếm rò rỉ log (trong container, trước khi dừng, đối chứng dương tăng đúng 1 mỗi mẫu, gồm token WAQI cho `ingestion-worker`) qua 7 mốc: **mọi mẫu 0**.
+
+### 5.5 Dọn và baseline
+
+- Dừng theo §3e, chờ `/health` 200 trước mỗi service: mọi service mã 0, ≤ 2,2 s; `mailhog` mã 2 như đã biết.
+- `down` không `-v`. Giữa các lượt a1 xóa đúng volume test bằng `docker volume rm <tên>`: 89,6 MB và 89,7 MB Postgres, 84 kB RabbitMQ. **Còn lại:** `envirowatch-st_postgres-data` (khoảng 90 MB) và volume ẩn danh `935d786f…` của RabbitMQ lượt cuối; 3 image `envirowatch-st-*`.
+- Stack chính bật lại bằng `docker start`; **`diff` baseline rỗng** (29 dòng: số dòng, băm 17 bảng, `max(recorded_at)`, queue, mail).
+- `FinishedAt` của 10 container chính không đổi suốt đợt kiểm; sau bước baseline chỉ `rabbitmq` và `mailhog` đổi (đúng hai container bị dừng ở bước đó). Trạng thái cuối: chỉ `postgres` + `frontend` chính chạy.
+- Ổ C: 7,449 GB đầu, 7,145 GB cuối; không chạm điểm DỪNG.
+
+### 5.6 [chưa kiểm] sau 3a
+
+- Spec `s02`–`s07` mới qua `vue-tsc` và `--list`, **chưa chạy** (thuộc 3b trở đi).
+- H1 trên đĩa chậm; H3 khi thứ tự nối bus bất lợi.
+- a2 chỉ có ca không phân giải được tên `postgres` (container dừng). Ca container chạy nhưng từ chối kết nối, hoặc Postgres sập giữa lúc chạy, chưa đo.
+- Tác động H2 với chu kỳ 15 phút thật (suy ra từ logic, chưa đo).
+- Nguyên nhân 0,287 GB ổ C và độ trễ 502.
+
+### 5.7 Cần chủ dự án quyết (chưa sửa gì)
+
+1. H2 + healthcheck RabbitMQ: đổi healthcheck (`check_port_connectivity`), đợi binding trước chu kỳ đầu, hay chấp nhận.
+2. R4: thêm `restart: on-failure` hoặc retry ở bootstrapper, và sửa câu trong `CLAUDE.md`.
+3. H4: thêm timeout publish cho Ingestion, hay chấp nhận treo tới khi broker về.
+4. Mã thoát 139 khi lỗi khởi động: có cần chuyển thành dòng FTL + mã 1 như kiểm cấu hình không.
