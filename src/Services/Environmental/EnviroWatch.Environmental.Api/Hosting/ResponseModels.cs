@@ -53,9 +53,8 @@ public sealed record CurrentResponse(RegionRefDto Region, DateTimeOffset? Update
             m.Stale,
             m.Category)).ToArray());
 
-    /// <summary>Tương đương <c>value.toFixed(decimals)</c> của prototype.</summary>
-    public static string Display(double value, int decimals) =>
-        value.ToString("F" + decimals.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+    /// <summary>Khớp tuyệt đối <c>value.toFixed(decimals)</c> của prototype.</summary>
+    public static string Display(double value, int decimals) => JsNumberFormat.ToFixed(value, decimals);
 }
 
 public sealed record HistoryPointDto(DateTimeOffset T, double Avg, double Min, double Max, int Count);
