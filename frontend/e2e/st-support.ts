@@ -174,7 +174,7 @@ export const notificationCount = (userId: string) => dbCount('notification_db', 
 
 export async function mailCount(request: APIRequestContext, email: string): Promise<number> {
   const response = await request.get(`http://localhost:8025/api/v2/search?kind=to&query=${encodeURIComponent(email)}&limit=50`);
-  return ((await response.json()) as { total: number }).total;
+  return ((await response.json()) as { items: unknown[] }).items.length;
 }
 
 export const scenarioReadings = (region: Slug) => dbCount('environmental_db', `select count(*) from readings where region_id='${REGION_ID[region]}' and source='scenario'`);

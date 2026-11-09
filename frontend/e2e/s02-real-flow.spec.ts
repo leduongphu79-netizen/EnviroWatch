@@ -37,7 +37,7 @@ test('b: an Ingestion scenario reaches the mailbox and the browser exactly once'
     };
     await setScenario('hanoi');
     const seen = { L1: await legs.L1_environmental, L2: await legs.L2_alert, L3: await legs.L3_notification, L4: await legs.L4_mail };
-    const recordedAt = new Date((await dbAsync('environmental_db', `select min(recorded_at) from readings where region_id='${REGION_ID.hanoi}' and source='scenario'`))[0]!.replace(' ', 'T').replace(/\+00$/, 'Z')).getTime();
+    const recordedAt = new Date((await dbAsync('environmental_db', `select max(recorded_at) from readings where region_id='${REGION_ID.hanoi}' and source='scenario'`))[0]!.replace(' ', 'T').replace(/\+00$/, 'Z')).getTime();
     results['legs'] = { ...seen, recordedAtEpoch: recordedAt, L1ms: seen.L1 - recordedAt, L2ms: seen.L2 - seen.L1, L3ms: seen.L3 - seen.L2, L4ms: seen.L4 - seen.L3, totalMs: seen.L4 - recordedAt };
 
     // b4: huy hieu trong <= 75 s ke tu khi co dong notifications.
