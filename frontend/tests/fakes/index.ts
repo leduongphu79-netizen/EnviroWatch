@@ -15,6 +15,34 @@ export function flush(): Promise<void> {
   });
 }
 
+/** Trang thai an / hien cua mot tab. `set` phat su kien, gan `hidden` truc tiep thi khong. */
+export class FakeVisibility {
+  hidden = false;
+  private readonly listeners = new Set<() => void>();
+
+  isHidden(): boolean {
+    return this.hidden;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  get listenerCount(): number {
+    return this.listeners.size;
+  }
+
+  set(hidden: boolean): void {
+    this.hidden = hidden;
+    for (const listener of [...this.listeners]) {
+      listener();
+    }
+  }
+}
+
 export class FakeClock implements Clock {
   private time: number;
   private nextId = 1;

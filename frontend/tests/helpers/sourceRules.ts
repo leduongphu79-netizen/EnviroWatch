@@ -23,10 +23,11 @@ export const RULES: readonly Rule[] = [
   { name: 'eval', pattern: /\beval\s*\(/ },
   { name: 'new Function', pattern: /\bnew\s+Function\s*\(/ },
   { name: 'string html into Leaflet', pattern: /\bhtml:\s*[`'"]|\.bind(?:Popup|Tooltip)\(\s*[`'"]|\.setPopupContent\(\s*[`'"]/ },
+  { name: 'console output', pattern: /\bconsole\s*\.\s*(?:log|info|warn|error|debug)\b/ },
   { name: 'fetch outside client', pattern: /\bfetch\s*\(/, allowedIn: ['/src/api/client.ts'] },
   { name: 'refresh path outside refresh', pattern: /(?<!\.)\/auth\/refresh\b/, allowedIn: ['/src/auth/refresh.ts'] },
   { name: 'static style attribute', pattern: /(^|\s)style\s*=\s*"/m, appliesTo: /\.vue$/ },
-  { name: 'vue import in framework-free core', pattern: /from\s+['"]vue['"]/, appliesTo: /^\/src\/(auth|api|ratelimit|data|chart|map)\// },
+  { name: 'vue import in framework-free core', pattern: /from\s+['"]vue['"]/, appliesTo: /^\/src\/(auth|api|ratelimit|data|chart|map|notifications)\// },
 ];
 
 export function scanSource(file: string, source: string): Violation[] {

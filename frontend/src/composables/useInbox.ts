@@ -1,0 +1,120 @@
+import { onBeforeUnmount, onScopeDispose, ref, shallowRef } from 'vue';
+import { ApiError } from '../api/problem';
+import type { NotificationItem } from '../api/types';
+import { useServices } from '../app/services';
+
+export const PAGE_SIZE = 20;
+
+const isCode = (error: unknown, code: string) => error instanceof ApiError && error.code === code;
+
+export function useInbox(onFailure: (error: unknown) => void) {
+  const { notifications, unread, poller } = useServices();
+  const items = shallowRef<NotificationItem[]>([]);
+  const nextCursor = ref<string | null>(null);
+  const unreadOnly = ref(false);
+  const loading = ref(false);
+  const loadingMore = ref(false);
+  let controller: AbortController | null = null;
+
+  function freshSignal(): AbortSignal {
+    controller?.abort();
+    controller = new AbortController();
+    return controller.signal;
+  }
+
+  async function loadFirst(): Promise<void> {
+    const signal = freshSignal();
+    loading.value = true;
+    try {
+      const page = await notifications.list({ limit: PAGE_SIZE, unreadOnly: unreadOnly.value }, signal);
+      if (!signal.aborted) {
+        items.value = page.items;
+        nextCursor.value = page.nextCursor;
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        onFailure(error);
+      }
+    } finally {
+      if (!signal.aborted) {
+        loading.value = false;
+      }
+    }
+  }
+
+  async function loadMore(): Promise<void> {
+    if (nextCursor.value === null || loadingMore.value) {
+      return;
+    }
+
+    const signal = freshSignal();
+    loadingMore.value = true;
+    try {
+      const page = await notifications.list({ limit: PAGE_SIZE, unreadOnly: unreadOnly.value, cursor: nextCursor.value }, signal);
+      if (!signal.aborted) {
+        items.value = [...items.value, ...page.items];
+        nextCursor.value = page.nextCursor;
+      }
+    } catch (error) {
+      if (signal.aborted) {
+        return;
+      }
+
+      if (isCode(error, 'invalid-cursor')) {
+        await loadFirst();
+      } else {
+        onFailure(error);
+      }
+    } finally {
+      loadingMore.value = false;
+    }
+  }
+
+  async function markRead(item: NotificationItem): Promise<void> {
+    try {
+      const updated = await notifications.markRead(item.id);
+      items.value = items.value.map(existing => (existing.id === updated.id ? updated : existing));
+      if (item.readAt === null) {
+        poller.decreaseLocally(1);
+      }
+    } catch (error) {
+      if (isCode(error, 'notification-not-found')) {
+        await loadFirst();
+      } else {
+        onFailure(error);
+      }
+    }
+  }
+
+  /** Moc la thong bao moi nhat DANG HIEN THI: thong bao den sau, nguoi dung chua thay, khong bi danh dau nham. */
+  async function markAllRead(): Promise<void> {
+    const newest = items.value[0];
+    if (newest === undefined) {
+      return;
+    }
+
+    try {
+      const result = await notifications.markAllRead(newest.id);
+      poller.decreaseLocally(result.marked);
+      await loadFirst();
+    } catch (error) {
+      if (isCode(error, 'notification-not-found')) {
+        await loadFirst();
+      } else {
+        onFailure(error);
+      }
+    }
+  }
+
+  onScopeDispose(
+    unread.subscribe(change => {
+      if (change.increased) {
+        void loadFirst();
+      }
+    }),
+  );
+
+  onBeforeUnmount(() => controller?.abort());
+
+  return { items, nextCursor, unreadOnly, loading, loadingMore, loadFirst, loadMore, markRead, markAllRead };
+}

@@ -3,6 +3,7 @@ import { inject, type InjectionKey } from 'vue';
 import { ApiClient, createTransport } from '../api/client';
 import { EnvironmentalApi } from '../api/environmental';
 import { IdentityApi } from '../api/identity';
+import { NotificationsApi } from '../api/notifications';
 import { ApiError } from '../api/problem';
 import type { LoginRequest } from '../api/types';
 import { systemClock, type Clock } from '../auth/clock';
@@ -10,6 +11,10 @@ import { chooseLockProvider, type LockManagerLike, type LockProvider } from '../
 import { RefreshCoordinator, type Transport } from '../auth/refresh';
 import { SessionStore, UserScope, isTokenResponse, sessionFromTokens, type StorageChange, type StorageLike } from '../auth/session';
 import { Catalog } from '../data/catalog';
+import { documentVisibility, type VisibilitySource } from '../data/visiblePoller';
+import { LeaseLeader, WebLocksLeader, type LeaderLock } from '../notifications/leader';
+import { UnreadPoller, type ChannelLike } from '../notifications/unreadPoller';
+import { UnreadTracker } from '../notifications/unreadTracker';
 import { RateLimitBlocks } from '../ratelimit/blocks';
 
 export interface Services {
@@ -22,6 +27,9 @@ export interface Services {
   identity: IdentityApi;
   environmental: EnvironmentalApi;
   catalog: Catalog;
+  notifications: NotificationsApi;
+  unread: UnreadTracker;
+  poller: UnreadPoller;
   signIn(body: LoginRequest): Promise<void>;
   /** Router dang ky sau khi tao, vi client phai co truoc router. */
   setSessionEndedHandler(handler: () => void): void;
@@ -33,6 +41,10 @@ export interface ServiceDeps {
   locks: LockProvider;
   storage: StorageLike | null;
   listenStorage?: (fn: (change: StorageChange) => void) => () => void;
+  visibility: VisibilitySource;
+  leader: LeaderLock;
+  createChannel: (name: string) => ChannelLike | null;
+  random?: () => number;
 }
 
 export function buildServices(deps: ServiceDeps): Services {
@@ -54,6 +66,24 @@ export function buildServices(deps: ServiceDeps): Services {
 
   const identity = new IdentityApi(client);
   const environmental = new EnvironmentalApi(client);
+  const notifications = new NotificationsApi(client);
+  const unread = new UnreadTracker();
+  const poller = new UnreadPoller({
+    fetchCount: signal => notifications.unreadCount(signal),
+    tracker: unread,
+    clock: deps.clock,
+    visibility: deps.visibility,
+    leader: deps.leader,
+    createChannel: deps.createChannel,
+    storage: deps.storage,
+    blocks,
+    userId: () => store.read()?.user.id ?? null,
+    ...(deps.random ? { random: deps.random } : {}),
+  });
+  userScope.register(() => {
+    unread.reset();
+    poller.forgetLastPoll();
+  });
 
   return {
     clock: deps.clock,
@@ -65,6 +95,9 @@ export function buildServices(deps: ServiceDeps): Services {
     identity,
     environmental,
     catalog: new Catalog(environmental, identity),
+    notifications,
+    unread,
+    poller,
     async signIn(body) {
       const tokens = await identity.login(body);
       if (!isTokenResponse(tokens)) {
@@ -97,6 +130,9 @@ export function createBrowserServices(baseUrl: string): Services {
     transport: createTransport({ baseUrl }),
     clock: systemClock,
     locks: chooseLockProvider({ manager, storage: storage ?? noStorage, clock: systemClock, tabId }),
+    visibility: documentVisibility(document),
+    leader: manager !== undefined ? new WebLocksLeader(manager) : new LeaseLeader({ storage: storage ?? noStorage, clock: systemClock, tabId }),
+    createChannel: name => (typeof BroadcastChannel !== 'undefined' ? (new BroadcastChannel(name) as unknown as ChannelLike) : null),
     storage,
     listenStorage: fn => {
       const listener = (event: StorageEvent) => fn({ key: event.key, newValue: event.newValue });

@@ -3,6 +3,7 @@ import { inject } from 'vue';
 import { useRouter } from 'vue-router';
 import { useServices } from './app/services';
 import { SessionNoticeKey } from './app/sessionNotice';
+import UnreadBadge from './components/UnreadBadge.vue';
 import { useSession } from './composables/useSession';
 
 const { coordinator } = useServices();
@@ -28,6 +29,7 @@ async function signOut(): Promise<void> {
       <RouterLink :to="{ name: 'map' }">Map</RouterLink>
       <template v-if="session">
         <RouterLink :to="{ name: 'subscriptions' }">Subscriptions</RouterLink>
+        <UnreadBadge />
         <span class="who">{{ session.user.displayName }}</span>
         <button type="button" class="link-button" @click="signOut">Sign out</button>
       </template>

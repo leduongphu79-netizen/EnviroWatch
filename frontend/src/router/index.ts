@@ -20,6 +20,7 @@ export const appRoutes: RouteRecordRaw[] = [
   { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), meta: { title: 'Sign in' } },
   { path: '/register', name: 'register', component: () => import('../views/RegisterView.vue'), meta: { title: 'Register' } },
   { path: '/subscriptions', name: 'subscriptions', component: () => import('../views/SubscriptionsView.vue'), meta: { title: 'Alert subscriptions', requiresAuth: true } },
+  { path: '/notifications', name: 'notifications', component: () => import('../views/NotificationsView.vue'), meta: { title: 'Notifications', requiresAuth: true } },
   { path: '/forbidden', name: 'forbidden', component: ForbiddenView, meta: { title: 'Not allowed' } },
   { path: '/session-ended', name: 'session-ended', component: SessionEndedView, meta: { title: 'Session ended' } },
   { path: '/error', name: 'error', component: ErrorView, meta: { title: 'Something went wrong' } },

@@ -1,34 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../src/api/problem';
-import { VisiblePoller, type VisibilitySource } from '../../src/data/visiblePoller';
-import { FakeClock, flush } from '../fakes';
-
-class FakeVisibility implements VisibilitySource {
-  hidden = false;
-  private readonly listeners = new Set<() => void>();
-
-  isHidden(): boolean {
-    return this.hidden;
-  }
-
-  subscribe(listener: () => void): () => void {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
-
-  get listenerCount(): number {
-    return this.listeners.size;
-  }
-
-  set(hidden: boolean): void {
-    this.hidden = hidden;
-    for (const listener of [...this.listeners]) {
-      listener();
-    }
-  }
-}
+import { VisiblePoller } from '../../src/data/visiblePoller';
+import { FakeClock, FakeVisibility, flush } from '../fakes';
 
 function build(load: (signal: AbortSignal) => Promise<void> = async () => undefined) {
   const clock = new FakeClock();
