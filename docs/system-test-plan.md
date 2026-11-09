@@ -1,6 +1,6 @@
 # Kiểm toàn hệ thống — Kế hoạch (Bước 0 + Bước 1)
 
-> **Trạng thái:** kế hoạch đã duyệt (§4.4). Đã xong Bước 2 và 3a (§5); 3b trở đi chưa chạy.
+> **Trạng thái:** kế hoạch đã duyệt (§4.4). Đã xong Bước 2 và 3a (§5). Chạy lại sau khi sửa có 2 điểm trượt (§5.9), nên 3b chưa chạy.
 > Ngày lập: 2026-11-09. Nguồn: `docker-compose.yml`, tên biến trong `.env.example`, `CLAUDE.md`, `docs/ingestion-service-design.md`,
 > `docs/alert-service-design.md`, `docs/frontend-design.md` §17, đọc mã nguồn và metadata image (`docker image inspect`, `docker system df`).
 
@@ -418,3 +418,38 @@ Trước khi có bus, `identity-api`, `environmental-api`, `notification-worker`
 3. **H4:** chấp nhận, ghi vào giới hạn đã biết.
 4. **Mã thoát 139 khi lỗi khởi động:** chưa đổi, ghi vào việc dọn Phase 3.
 5. **Trình tự:** sửa từng việc một commit; chạy lại a1 ×3, a2, a3, a4 để chứng minh (trượt thì DỪNG và báo, không sang 3b); rồi 3b (b1–b8, c1–c6), DỪNG sau 3b.
+
+### 5.9 Kết quả chạy lại sau khi sửa (2026-11-09): 2 điểm trượt, chưa sang 3b
+
+Đã áp dụng: healthcheck `check_port_connectivity`, `depends_on` + `Ingestion:InitialDelay` (30 s), `restart: on-failure` cho 6 service. Ingestion: 122 test xanh (106 cũ + 16 mới), đột biến 12/12 đỏ, SHA-256 khớp. Image `envirowatch-st-ingestion-worker` build lại (351,9 MB).
+
+| Mã | Tiêu chí | Lượt 1 | Lượt 2 | Lượt 3 | Kết luận |
+|---|---|---|---|---|---|
+| a1.1 | 5 `/health` 200 ≤ 120 s | 23,8 s | 24,3 s | 24,6 s | **Đạt** |
+| a1.2–a1.4 | Không thoát, đủ bảng, có consumer | đạt | đạt | đạt | **Đạt** |
+| a1.5 | 364/364 chu kỳ đầu, cả 3 lượt | 364 | 364 | 364 | **Đạt** |
+| — | RabbitMQ `healthy` so với lúc AMQP mở: phải ≈ 0 | +5,4 s | +5,2 s | +5,6 s | **Trượt** |
+| a2 | Tự lên lại, `/health` 200 ≤ 60 s, không thao tác tay | 8 restart mỗi service; 200 trước khi Docker báo Postgres `healthy` | | | **Đạt** |
+| a3 | 0 thoát; consumer ≤ 60 s; chu kỳ kế đủ 364 | 0 thoát; 26,5 s; 364 | | | **Đạt** |
+| a4 | 502 sạch; route ≤ 15 s; không restart | 502; 58 / 91 ms; không restart | | | **Đạt** |
+| — | Khóa cấu hình xấu không gây vòng lặp | `compose run`: 0 restart; `up`: **10 restart trong 90 s, vẫn `restarting`** | | | **Trượt** |
+
+**Khoảng cách healthcheck:** không còn báo `healthy` sớm (trước sửa là −8 đến −9 s), nhưng với `interval: 10s` đã giữ nguyên, `healthy` trễ hơn lúc cổng mở trong khoảng 0–10 s; đo được +5,2 đến +5,6 s. Không phải ≈ 0.
+
+**Khóa cấu hình xấu:** `compose run` tạo container với `RestartPolicy=no`, nên 0 restart của nó **không chứng minh gì** về `restart: on-failure`. Đo bổ sung trên policy thật bằng biến shell `JWT_SIGNING_KEY` (không đổi `.env`), `identity-api`: 7 restart sau 15 s, 10 sau 90 s, trạng thái vẫn `restarting`, mỗi lần một dòng FTL, mã 1. Đúng hành vi Docker: `on-failure` không giới hạn sẽ thử mãi, giãn dần tới khoảng 1 phút / lần.
+
+**Tác dụng phía sau:** không còn dòng `Retrying` hay lỗi kết nối bus khi khởi động nguội (trước đó 58–69 dòng mỗi service).
+
+**Điểm trái dự đoán:**
+
+| # | Nội dung |
+|---|---|
+| 1 | Probe `rabbitmq-diagnostics` của tôi chạy ở khoảng 1,2 s trên volume mới làm RabbitMQ **chết** (`.erlang.cookie: eacces`, mã 1). Đã tái hiện có log; healthcheck không gặp vì lần đầu chạy ở 10 s. Lỗi của cách đo |
+| 2 | **Giải thích được mục 7 của §5.4:** `core_pattern` là `wsl-capture-crash`, mỗi lần crash mã 139 ghi một dump 130–150 MB vào `%LOCALAPPDATA%\Temp\wsl-crashes`. Hiện 9 file, 1,25 GB, đều từ a2. Thư mục ngoài dự án, chưa xóa. Lỗi cấu hình mã 1 không tạo dump (ổ C không đổi) |
+| 3 | `/health` 200 của a2 đến trước cờ `healthy` của Postgres 3,2–3,4 s: Docker chỉ đánh dấu ở lần thăm dò kế |
+
+**R6:** đỉnh 18,0 % từ 20:08 (146 mẫu). Lượt a1 đầu (20:03–20:07) **không được giám sát** vì tiến trình `docker stats` khởi động muộn. **Rò rỉ log:** mọi mẫu 0, đối chứng dương đúng.
+
+**Dọn và baseline:** dừng đúng thứ tự, `down` không `-v`; `diff` baseline **rỗng**; `FinishedAt` chính không đổi trong đợt kiểm, chỉ `rabbitmq` và `mailhog` đổi ở bước baseline. Ổ C 7,128 GB đầu, 6,193 GB cuối. Còn lại: `envirowatch-st_postgres-data`, volume ẩn danh `ee59dd03…`, 3 image `envirowatch-st-*`.
+
+**Chưa chạy:** 3b (b1–b8, c1–c6); spec `s02`–`s07` vẫn chưa thực thi.
