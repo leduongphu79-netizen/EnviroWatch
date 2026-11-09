@@ -319,7 +319,7 @@ dotnet build
 dotnet test
 ```
 
-Số test .NET (đếm lại 2026-11-08, tất cả xanh; tổng **1774**; không có commit .NET nào sau mốc đó), cộng frontend (`npm test`, chạy lại 2026-11-09): **tổng 2563**.
+Số test .NET (đếm lại 2026-11-08, tất cả xanh; tổng **1774**; không có commit .NET nào sau mốc đó), cộng frontend (`npm test`, chạy lại 2026-11-09): **tổng 2573**.
 
 | Project | Số test | Cần chạy sẵn |
 |---|---|---|
@@ -330,7 +330,7 @@ Số test .NET (đếm lại 2026-11-08, tất cả xanh; tổng **1774**; khôn
 | `EnviroWatch.Environmental.Api.Tests` | 226 | `postgres` |
 | `EnviroWatch.Alert.Worker.Tests` | 68 | `postgres`, `rabbitmq` |
 | `EnviroWatch.Ingestion.Worker.Tests` | 106 | không |
-| `frontend` (Vitest, không thuộc `dotnet test`) | 789 | không |
+| `frontend` (Vitest, không thuộc `dotnet test`) | 799 | không |
 
 Mọi test dùng database / vhost riêng và tự dọn, không chạm dữ liệu của service đang chạy.
 
@@ -795,7 +795,7 @@ Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đ
 
   ⚠️ `envDir` là `frontend/`: **không bao giờ** trỏ về `.env` gốc (mọi `VITE_*` đi thẳng vào bundle).
 - **Chạy:** dev `cd frontend && npm run dev` (`strictPort`: cổng 5173 bận thì báo lỗi, không nhảy cổng khác). Docker `docker compose up -d frontend` (thêm `--build` khi đổi mã); service không có `depends_on`, Gateway phải được bật riêng.
-- **Test:** `npm test` (**789** test, 25 file), `npm run typecheck` (vue-tsc), `npm run build`. JS ban đầu trên đường truyền 47,65 KB gzip (130,37 KB chưa nén); image 90,8 MB.
+- **Test:** `npm test` (**799** test, 25 file), `npm run typecheck` (vue-tsc), `npm run build`. JS ban đầu trên đường truyền 47,65 KB gzip (130,37 KB chưa nén); image 90,8 MB.
 - **E2E (Playwright, 32 test / 22 file, không nằm trong `dotnet test`):** `cd frontend && npx playwright test e2e/<spec>`, `E2E_CHANNEL=chrome` để đổi trình duyệt. Cần stack chạy (frontend, gateway, identity-api, environmental-api, notification-worker, postgres, rabbitmq, mailhog); dữ liệu
   chỉ `@test.invalid`, dọn theo `e2e/README.md`; đặt `TMP` / `TEMP` / `npm_config_cache` vào `.tmp/`. Lượt chức năng nâng hạn mức bằng biến shell `GATEWAY_RATE_*`; B3, B10 chạy ở hạn mức mặc định; B7 cần Identity tạm `Jwt__AccessTokenLifetime=00:01:30` và `E2E_SHORT_TOKEN=1`.
 - **Xác thực:** phiên trong `localStorage` (`ew.session`; rủi ro XSS đã chấp nhận, Q9). Làm mới **đúng một lần giữa các tab** bằng Web Locks `ew-refresh`, dự phòng hợp đồng thuê `ew.refresh.lease` (đã đo: 3 tab = 1 POST ở cả trình duyệt lẫn log Gateway).
@@ -808,7 +808,7 @@ Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đ
   - Trong nginx, `add_header` ở `location` **ghi đè** header cấp `server`: mọi `location` phải `include security-headers.conf`; luôn kiểm cả đường 404.
   - `Referrer-Policy` **không được** là `no-referrer` (tile OSM cần Referer); đang dùng `strict-origin-when-cross-origin`.
   - gzip bật ở nginx cho JS, CSS, JSON, SVG. `connect-src` của CSP và `VITE_API_BASE_URL` dùng **chung một build arg**, không đặt riêng.
-- **Thử đột biến:** frontend 270 đột biến, 269 đỏ, 1 sống là tương đương (M22b); cùng các đợt .NET đã ghi ở các mục trên (231, 225 đỏ, 6 tương đương) tổng **501 đột biến, 494 đỏ, 7 sống đều tương đương**.
+- **Thử đột biến:** frontend 283 đột biến, 282 đỏ, 1 sống là tương đương (M22b); cùng các đợt .NET đã ghi ở các mục trên (231, 225 đỏ, 6 tương đương) tổng **514 đột biến, 507 đỏ, 7 sống đều tương đương**.
 - **Đã chạy end-to-end** (Bước 3a–3c, 2026-11-09, Edge và Chrome, stack thật): 25/25 route khớp fixture, 0 lệch khóa; B1–B15 đạt; CSP 0 vi phạm trên 9 màn hình; đăng ký → cảnh báo thật → huy hiệu hai tab (54–60 s, một tab thăm dò) → mail; hộp thư so từng dòng với DB 29/29; IDOR 404 giống id không tồn tại; rò rỉ log 0 có đối chứng; dọn về đúng baseline. Trình duyệt headless; kịch bản ẩn danh và hiệu năng (`c06`) chỉ chạy trên Edge.
 
 ## Giới hạn đã biết
@@ -867,7 +867,7 @@ Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đ
 - **Frontend — token đã thu hồi** còn đọc được thông báo của chính chủ ≤ 15′30″ (mục Notification API); mất phản hồi của `/auth/refresh` buộc đăng nhập lại (server đã xoay token, lần sau bị coi là dùng lại).
 - **Frontend — chưa có trong giao diện vì backend chưa có API:** `activeAlerts` luôn `null`, cảnh báo đang hoạt động, nhật ký cảnh báo, bảng nguồn dữ liệu.
 - **Frontend — chưa kiểm:** ngắt đoạn biểu đồ trên dữ liệu thật (mới kiểm bằng phản hồi history giả lập, dữ liệu dev chỉ nằm trong một giờ); Firefox, Safari; tab bị ẩn thật (e2e mô phỏng `visibilitychange`); trình duyệt có giao diện.
-- **Frontend — hai khoảng hở nhỏ của hộp thư:** thông báo đến đúng giữa hai lần đọc DB của hai yêu cầu song song (được đếm, chưa vào danh sách) thì không có nút Refresh, huy hiệu vẫn đúng; bấm "Load more" trong lúc danh sách đang tải lại làm hủy lần tải đó (chưa sửa, `docs/frontend-design.md` §17.7).
+- **Frontend — khoảng hở nhỏ của hộp thư:** thông báo đến đúng giữa hai lần đọc DB của hai yêu cầu song song (được đếm, chưa vào danh sách) thì không có nút Refresh, huy hiệu vẫn đúng.
 - **Frontend chưa vào CI** (`.github/workflows/ci.yml` chỉ có .NET); e2e chạy tay.
 
 ## Lưu ý khi build Docker
