@@ -1,6 +1,6 @@
 # EnviroWatch — Thiết kế Frontend Vue 3 + Vite
 
-Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), Bước 2b-2 xong (§14), Bước 3a xong (§15), Bước 3b xong (§16, **B12 trượt, chờ quyết định**), chờ duyệt trước 3c.
+Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), Bước 2b-2 xong (§14), Bước 3a xong (§15), Bước 3b xong (§16, B12 và B10 đã làm lại ở §16.11), chờ duyệt 3c.
 Nguồn sự thật về API: `docs/frontend-handoff.md`; tài liệu này không lặp lại hợp đồng API, chỉ dẫn chiếu theo số route (R1–R25) và số mục.
 
 | Nhãn | Nghĩa |
@@ -469,7 +469,7 @@ base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 | `assetsInlineLimit: 0` | Bundle không tự phát sinh `data:` cho ảnh; `data:` trong `img-src` chỉ dành cho Leaflet |
 | `form-action 'none'` | Form chỉ xử lý bằng JS; JS lỗi thì mật khẩu không bị gửi đi theo query |
 
-Vite dev không đặt CSP, nên CSP **chỉ kiểm được ở container** (Bước 3a). Leaflet và uPlot chạy dưới CSP này **[chưa kiểm]**.
+Vite dev không đặt CSP, nên CSP **chỉ kiểm được ở container** (Bước 3a). Leaflet và uPlot chạy dưới CSP này: **đã kiểm** ở B12 (§16.11).
 **Đã chốt:** nếu CSP làm hỏng Leaflet / uPlot ở B12 thì **DỪNG và báo; không tự nới `style-src` / `script-src`**.
 
 Header khác: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin` (xem §6.5).
@@ -1148,7 +1148,7 @@ Trình duyệt thật (Playwright 1.64.1, headless, `channel` msedge và chrome)
 
 ### 16.1 Tóm tắt
 
-- **B12 TRƯỢT, cần quyết định (§16.4).** Leaflet vi phạm `img-src` trên màn hình bản đồ; 8 màn hình còn lại 0 vi phạm. Không nới CSP. Quyết định Q9 (localStorage) gắn với điều kiện B12 phải đạt, nên điều kiện đó **chưa được đáp ứng**.
+- **B12 trượt ở lần chạy đầu (§16.4), đã đạt sau quyết định chọn hướng (b) (§16.11).** Leaflet vi phạm `img-src` trên màn hình bản đồ; 8 màn hình còn lại 0 vi phạm. Điều kiện Q9 đạt sau khi sửa.
 - B1–B11, B13–B15 đạt trên cả Edge và Chrome, với một ngoại lệ về cấu hình: token 60 s làm B4 và B7 vượt số lần làm mới (§16.5).
 - 25 route thật khớp fixture, 0 lệch khóa; `FakeIdentity` khớp Identity thật về xoay và dùng lại token.
 - N4 **bác bỏ** trên cả hai trình duyệt (chênh trung vị 0,35 ms).
@@ -1182,9 +1182,9 @@ Không bật ingestion / alert, không build mới, không recreate postgres. L�
 | B7 | Token hết hạn thật | Đạt* | Đạt* | 1 POST ở token 90 s; **2 POST ở token 60 s** (§16.5) |
 | B8 | Dùng lại refresh token | Đạt | Đạt | phiên kết thúc sạch |
 | B9 | Phiên đa tab (đăng xuất, đổi người) | Đạt | Đạt | |
-| B10 | Hai loại 429 trên giao diện | Đạt một phần | Đạt một phần | câu chữ khác nhau, nút khóa, 1 POST trong 3 s; **spec không kiểm số đếm ngược** |
+| B10 | Hai loại 429 trên giao diện | Đạt (sau hoàn thiện) | Đạt (sau hoàn thiện) | lần đầu spec chưa kiểm số đếm ngược; số đo mới ở §16.11 |
 | B11 | Thăm dò 3 tab | Đạt | Đạt | 2 lần / 130 s; ẩn hết: 0 thêm trong 130 s; hiện lại: 3 |
-| B12 | CSP mọi màn hình | **TRƯỢT** | **TRƯỢT** | 55 / 48 vi phạm, chỉ ở `/` (§16.4) |
+| B12 | CSP mọi màn hình | Trượt → **Đạt** | Trượt → **Đạt** | trước sửa 55 / 48 vi phạm, chỉ ở `/` (§16.4); sau sửa 0 / 0 (§16.11) |
 | B13 | Tile OSM | Đạt | Đạt | 12/12 tile 200; Referer `http://localhost:5173/` |
 | B14 | Luồng chính bằng bàn phím | Đạt | Đạt | |
 | B15 | N4 | Bác bỏ | Bác bỏ | §16.6 |
@@ -1210,7 +1210,7 @@ Nguyên nhân (đọc mã Leaflet 1.9.4, `TileLayer.js` dòng 249 và 269): khi 
 
 Bản đồ vẫn hiển thị đúng (ảnh chụp không thấy tile hỏng), nhưng tiêu chí 0 vi phạm không đạt. **Chưa đo** việc gán bị CSP chặn có còn hủy được request đang tải hay không. Tile hỏng duy nhất ở Edge lúc đầu không lặp lại, chưa rõ nguyên nhân.
 
-Hướng xử lý, chờ quyết định, **chưa thử**:
+Các hướng đã cân nhắc (**đã chọn (b)**, lý do ở §6.1 và §16.11):
 
 | Hướng | Được | Mất |
 |---|---|---|
@@ -1218,7 +1218,7 @@ Hướng xử lý, chờ quyết định, **chưa thử**:
 | (b) Thêm `data:` vào `img-src` | Một dòng | Nới CSP cho mọi ảnh `data:` (không có cách cho phép riêng một URI) |
 | (c) Chấp nhận vi phạm | Không đổi gì | Console ồn, B12 và điều kiện Q9 không đạt |
 
-Đề xuất (a). `b12-csp` được giữ đỏ, không nới tiêu chí.
+Hướng (a) bị bỏ vì dựa vào hai hàm nội bộ của Leaflet và hành vi hủy request chưa đo.
 
 **B16: 25 route.** Đủ 25/25 route, 31 lần so, **0 lệch** tập khóa JSON và mã trạng thái so với `tests/fixtures/handoff.ts` trên cả hai trình duyệt, gồm ProblemDetails của service và Gateway. Admin: tài khoản `@test.invalid` được cấp bằng CLI và thu hồi trong `finally`; kiểm trong DB trước khi dọn: 0 tài khoản thử còn vai trò admin. `FakeIdentity` khớp service thật: tập khóa khi login và refresh, 401 + cùng `type` khi dùng lại, token kế tiếp cũng 401, access token bị thu hồi ngay.
 
@@ -1276,9 +1276,9 @@ Mẫu: JWT, refresh token, API key đầy đủ, email `@test.invalid`, mật kh
 
 | # | Nội dung | Loại | Trạng thái |
 |---|---|---|---|
-| 1 | Leaflet gán ảnh `data:` khi hủy tile, vi phạm `img-src` | **Lỗi thật**, thiết kế §6.1 không lường trước | Chờ quyết định, không sửa |
+| 1 | Leaflet gán ảnh `data:` khi hủy tile, vi phạm `img-src` | **Lỗi thật**, thiết kế §6.1 không lường trước | Đã sửa bằng hướng (b), `77cad1a` |
 | 2 | Token ≤ 60 s làm mới ở mọi yêu cầu | Hệ quả cấu hình, không xảy ra ở mặc định | Ghi nhận |
-| 3 | Spec B10 không kiểm số đếm ngược trên trình duyệt | Thiếu sót của spec | Xem §16.10 |
+| 3 | Spec B10 không kiểm số đếm ngược trên trình duyệt | Thiếu sót của spec | Đã hoàn thiện, §16.11 |
 | 4 | Dữ liệu `readings` chỉ nằm trong một giờ, không có khoảng trống thật | Giới hạn dữ liệu | Đã giả lập R4 |
 | 5 | Một tile hỏng ở Edge trong lần chẩn đoán đầu | Chưa rõ, không lặp lại | Ghi nhận |
 
@@ -1302,9 +1302,45 @@ Trạng thái cuối: chỉ `postgres` và `frontend` chạy; các service khác
 
 ### 16.10 Còn [chưa kiểm]
 
-- Số đếm ngược ở B10 trên trình duyệt thật (test đơn vị có, spec e2e thì không).
 - Gán `data:` bị CSP chặn có còn hủy được request tile đang tải hay không.
 - Tab bị ẩn thật: `setHidden` ở B7, B11 chỉ là mô phỏng.
 - Khoảng trống trong dữ liệu thật của biểu đồ (§16.4, B17).
 - Mức N4 ngoài localhost; §16.6 chỉ đo trên một máy.
 - Trình duyệt có giao diện (mọi lượt đều headless), Firefox và Safari.
+
+### 16.11 Sau quyết định B12 (2026-11-09)
+
+**Quyết định:** chọn hướng (b). Chỉ đổi `img-src` thành `'self' data: https://tile.openstreetmap.org` (`frontend/nginx/security-headers.conf`, file được `default.conf` include). Lý do: `data:` trong `img-src` không cho chạy script và không có đường ra mạng (việc gửi dữ liệu ra ngoài vẫn bị `connect-src` chặn), nên điều kiện Q9 (CSP vẫn chặn XSS đọc token) còn nguyên; hướng (a) dựa vào hai hàm nội bộ Leaflet và hành vi hủy request chưa đo.
+
+**Test đọc cấu hình:** thêm 2 test (`img-src` đúng ba nguồn, không có `https:` trần, `http:`, `*`; chín chỉ thị còn lại không đổi). 766 test xanh. Thử đột biến 8/8 đỏ: thêm `https:`, `*`, nguồn lạ, bỏ `data:`, `data:` trong `script-src` / `connect-src`, nới `style-src`, `default-src`.
+
+**Image và header:** build lại chỉ image `frontend`, recreate chỉ `frontend`. CSP sống khớp §6.1 đủ 10 chỉ thị; 6 đường × có / không `Accept-Encoding` = 12 lượt, 0 sai (kể cả 404); gzip giữ nguyên (entry 24.197 byte gzip, 69.896 plain; JS ban đầu 47,65 KB gzip). Trong container: chuỗi CSP mới có ở `/`, `/regions/xyz`, `/health`, `/nope.js`, `/assets/nope.js`.
+
+**B12 làm lại.** Ở `/` gồm 22 thao tác: tải, kéo 3 lần, zoom vào 4 và ra 6 mức bằng nút, 4 lần lăn chuột, đổi 3 kích thước cửa sổ, bật / tắt từng lớp điểm cháy và hướng gió, mở popup.
+
+| | Edge | Chrome |
+|---|---|---|
+| Vi phạm `securitypolicyviolation`, 9 màn hình | **0** | **0** |
+| Lỗi CSP ở console / lỗi console khác | 0 / 0 | 0 / 0 |
+| Lần Leaflet gán ảnh `data:` (chứng minh đường cũ có chạy) | 264 | 258 |
+| Tile tải xong / tổng lúc cuối | 20 / 20 | 20 / 20 |
+| Đối chứng dương: ảnh `https://blocked.invalid` bị chặn và bị đếm | có | có |
+
+**B10 hoàn thiện** (hạn mức mặc định, đếm bằng `context.route`, số đếm lấy trực tiếp trên giao diện):
+
+| Kiểm tra | Edge | Chrome |
+|---|---|---|
+| too-many-attempts ở `/login`: `Retry-After` | 60 | 60 |
+| Số hiện lúc 0 / 3 / 6 / 9 s | 60 / 57 / 55 / 52 | 60 / 58 / 55 / 52 |
+| Nút khóa; Enter không gửi; POST trong lúc khóa | có; có; 1 (chỉ lần bị chặn) | có; có; 1 |
+| Hết hạn: nút mở, không tự gửi; bấm lại vào được | có; POST thứ 2 | có; POST thứ 2 |
+| too-many-requests, route `account` (Save name): hết hạn mức sau | 119 lần gọi | 119 lần gọi |
+| `Retry-After` | 60 | 60 |
+| Số hiện lúc 0 / 3 / 6 / 9 s | 60 / 58 / 55 / 52 | 60 / 58 / 55 / 52 |
+| Request `account` (`/me`, `/notifications`) trong lúc chặn | **0** | **0** |
+| Hết hạn: nút mở, lưu thành công | PATCH thứ 2 | PATCH thứ 2 |
+| too-many-requests ở `/login`: câu riêng, có đếm ngược, nút khóa | có | có |
+
+Chênh giữa số hiện và thời gian thật đều ≤ 1,2 s (đồng hồ của test và bộ đếm 1 s của trang không đồng pha, nên có mẫu 57 có mẫu 58).
+
+Giới hạn: comment `frontend/vite.config.ts:18` ("CSP img-src khong co data:") nay đã cũ; chưa sửa vì ngoài phạm vi được giao.

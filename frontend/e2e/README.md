@@ -1,6 +1,6 @@
 # E2E trình duyệt thật (B1–B15, `docs/frontend-design.md` §8.3)
 
-Đã chạy thật ở Bước 3b trên Edge và Chrome, kết quả ở `docs/frontend-design.md` §16. `b12-csp` hiện **đỏ có chủ đích** (Leaflet vi phạm `img-src`, chờ quyết định).
+Đã chạy thật ở Bước 3b trên Edge và Chrome, kết quả ở `docs/frontend-design.md` §16. `b12-csp` đạt sau khi thêm `data:` vào `img-src` (§16.11).
 
 ## Điều kiện
 
@@ -19,7 +19,7 @@ npx playwright test e2e/b01-cors-post.spec.ts
 
 | Spec | Cấu hình | Lý do |
 |---|---|---|
-| B7 | Identity tạm `Jwt__AccessTokenLifetime=00:01:00` (cách ở `CLAUDE.md`, mục "Quy trình kiểm container"), và `E2E_SHORT_TOKEN=1` | Đợi token hết hạn thật |
+| B7 | Identity tạm `Jwt__AccessTokenLifetime=00:01:30` (cách ở `CLAUDE.md`, mục "Quy trình kiểm container"), và `E2E_SHORT_TOKEN=1` | Đợi token hết hạn thật |
 | B10 | Hạn mức mặc định; chạy riêng, sau đó đợi 60 s | `auth-strict` 20 / phút cho cả máy |
 | B15 | `GATEWAY_RATE_ACCOUNT=6000` đặt trong shell của lệnh `docker compose up`, không sửa `.env` | 300 yêu cầu vượt 120 / phút |
 | Các spec còn lại | Chạy cách nhau hoặc nâng `GATEWAY_RATE_AUTH_STRICT` | Mỗi spec đăng ký / đăng nhập, cùng hạn mức 20 / phút |
