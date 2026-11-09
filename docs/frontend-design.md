@@ -1514,4 +1514,31 @@ Chrome trượt `c01` ở lần chạy đầu sau khi sửa, tại bước read-
 
 **Dọn:** xóa có điều kiện `users` 4 (kèm `subscriptions` 4, `refresh_tokens` 6, không tài khoản thử nào là admin), `notifications` / `notification_deliveries` 128 / 128, `notification_db.subscriptions` 4, `subscription_sync_state` 4, MailHog 7 mail theo ID. `diff` với baseline: **không khác**, `notification-alerts_error` vẫn 1. Gateway về mặc định (`Account=120`) rồi dừng; chỉ còn `postgres` và `frontend`. Ổ C 7,588 GB trước build, 7,588 GB sau build, 7,453 GB lúc kết thúc.
 
-**Ghi nhận, chưa xử lý:** `gateway` thoát mã **139** ở lần dừng ngay sau khi tạo lại để trả hạn mức về mặc định; ba service còn lại mã 0. Nguyên nhân thấy trong log: SIGTERM đến 1,2 s sau khi khởi động, đúng lúc Kestrel đang bind cổng, `TaskCanceledException` lọt ra `app.Run()`. Không phải lỗi khi đang chạy. Đã đưa vào `docs/system-test-plan.md` (R11).
+**Ghi nhận, chưa xử lý (về sau đã sửa phần bootstrap DB, `docs/system-test-plan.md` §5.11):** `gateway` thoát mã **139** ở lần dừng ngay sau khi tạo lại để trả hạn mức về mặc định; ba service còn lại mã 0. Nguyên nhân thấy trong log: SIGTERM đến 1,2 s sau khi khởi động, đúng lúc Kestrel đang bind cổng, `TaskCanceledException` lọt ra `app.Run()`. Không phải lỗi khi đang chạy. Đã đưa vào `docs/system-test-plan.md` (R11).
+
+### 17.12 Lỗi tải còn sót sau khi tải lại thành công (2026-11-09)
+
+**Lỗi** (phát hiện ở d3 của kiểm toàn hệ thống, `docs/system-test-plan.md` §5.14): Gateway tắt, hộp thư báo `Could not reach the server…`; Gateway về, danh sách tải lại được, nhưng thông báo lỗi vẫn nằm trên trang.
+
+**Nguyên nhân:** `useFeedback.report` chỉ thay thông báo khi có lỗi mới, không ai gọi `clear()` khi tải thành công.
+
+**Quy tắc đã chốt:** lỗi được gắn với nguồn. `report(error, source)` ghi nguồn, `resolve(source)` chỉ xóa lỗi của đúng nguồn đó và chỉ khi lần tải **đã có kết quả thành công**. Lỗi không mang nguồn (thao tác: đánh dấu đã đọc, read-all, đổi vai trò) không bị lần tải nào xóa. Thông báo 429 không bị `resolve` đụng tới. Lỗi mới thay thẳng lỗi cũ, nên không nhấp nháy.
+
+**Rà soát mọi view:**
+
+| View | Mẫu lỗi sót? | Lý do / xử lý |
+|---|---|---|
+| `NotificationsView` | **Có** | Nguồn `inbox-list` cho trang đầu và "Load more" (`30b9a7c`) |
+| `AdminUsersView` | **Có** | `loadError` chỉ báo khi khác null, lỗi cũ ở lại khi đổi bộ lọc thành công. Nguồn `admin-users-list` (`8d67ae8`) |
+| `SubscriptionsView` | Không | Tải một lần lúc mở trang; mọi lần tải lại nằm trong `save` / `remove`, vốn `clearMessages()` trước |
+| `AccountView` | Không | Tải một lần lúc mở trang; `saveName` và `changePassword` đều `clear()` trước |
+| `ApiKeysSection` | Không | Tải lúc mở trang; `create` và `revoke` đều `clear()` trước |
+| `LoginView`, `RegisterView` | Không | Không dùng `useFeedback`, không có lần tải; `formError` đặt lại đầu mỗi lần gửi |
+| `MapView` | Không | Không dùng `useFeedback`; `usePolledResource` đặt `error = null` khi tải thành công |
+| `RegionView` | Không | `pageError` như trên; `trendError` từ `useLatestRequest` đặt null khi bắt đầu lần chạy mới (không sót, chỉ biến mất sớm hơn; giữ nguyên) |
+
+**Test:** viết đỏ trước (16 test đỏ), sửa xong 822 test xanh (trước đó 799, thêm 23). Ca: tải lại thành công; "Load more" lỗi rồi thành công; lỗi còn nguyên trong lúc đang tải (không nhấp nháy); lỗi mới thay lỗi cũ; lần tải bị thay thế không xóa lỗi; lỗi đánh dấu đã đọc / read-all còn khi danh sách tải lại và khi `unread-count` thành công; 429 giữ nguyên.
+
+**Thử đột biến:** 18 đột biến, 17 đỏ, SHA-256 của 4 file khôi phục khớp. M18 (`clear` không đặt lại nguồn) sống và là tương đương: nguồn chỉ có nghĩa khi đang có lỗi, và mỗi lần gán lỗi đều gán lại nguồn.
+
+Kết quả với stack thật ở `docs/system-test-plan.md`.
