@@ -1,6 +1,6 @@
 # EnviroWatch — Thiết kế Frontend Vue 3 + Vite
 
-Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), Bước 2b-2 xong (§14), Bước 3a xong (§15), Bước 3b xong (§16, B12 và B10 đã làm lại ở §16.11), Bước 3c xong (§17, **còn một lỗi thật chờ quyết định, §17.5**), chờ duyệt.
+Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), Bước 2b-2 xong (§14), Bước 3a xong (§15), Bước 3b xong (§16, B12 và B10 đã làm lại ở §16.11), Bước 3c xong (§17; lỗi §17.5 đã sửa ở §17.10), chờ duyệt.
 Nguồn sự thật về API: `docs/frontend-handoff.md`; tài liệu này không lặp lại hợp đồng API, chỉ dẫn chiếu theo số route (R1–R25) và số mục.
 
 | Nhãn | Nghĩa |
@@ -1352,7 +1352,7 @@ Kịch bản người dùng trong trình duyệt thật (Playwright, Edge, headl
 ### 17.1 Tóm tắt
 
 - **Đạt:** cả 9 mục trừ một khoảng hở ở mục 3.
-- **Một lỗi thật còn mở (§17.5):** thông báo đến trong khoảng giữa lúc tải đầy đủ trang hộp thư và lần thăm dò đầu tiên thì **không** có nút "N new notifications — Refresh". Spec `c03` được giữ đỏ, chưa sửa, chờ quyết định.
+- **Một lỗi thật, đã sửa (§17.5, §17.10):** thông báo đến trong khoảng giữa lúc tải đầy đủ trang hộp thư và lần thăm dò đầu tiên thì không có nút "N new notifications — Refresh". Spec `c03` nay xanh trên Edge và Chrome.
 - Bốn database và queue về đúng baseline (so `diff` giống hệt), rò rỉ log 0 có đối chứng.
 
 ### 17.2 Baseline
@@ -1373,7 +1373,7 @@ Giống §16.2 về mọi số: bốn database, queue (`notification-alerts_erro
 | 3 | Danh sách, "Load more" | Đạt | 20 → 27 dòng |
 | 3 | Đánh dấu một dòng | Đạt | Giao diện và DB 26 chưa đọc |
 | 3 | Lọc Unread only | Đạt | 26 dòng, tất cả chưa đọc |
-| 3 | Thông báo mới khi đang mở | Đạt, **trừ §17.5** | Nút sau 59,6 s, đúng chữ `1 new notification — Refresh`, trong vùng `aria-live`; danh sách không tự thu; bấm xong focus về `h1` |
+| 3 | Thông báo mới khi đang mở | Đạt (lỗi §17.5 đã sửa) | Nút sau 59,6 s, đúng chữ `1 new notification — Refresh`, trong vùng `aria-live`; danh sách không tự thu; bấm xong focus về `h1` |
 | 3 | Read-all | Đạt | `upTo` đúng id mới nhất đang hiển thị; thông báo đến sau vẫn chưa đọc; huy hiệu 1 |
 | 3 | So từng dòng UI ↔ `notifications.read_at` | Đạt | 27/27, 27/27, 29/29; 0 lệch |
 | 4 | Đăng xuất một tab → tab kia về `/login` | Đạt | Không còn nội dung thông báo |
@@ -1400,7 +1400,7 @@ Về cooldown mail: đợt 25 cảnh báo cùng luật cùng vùng cho `sent` 2,
 
 Con số 47,68 KB trong yêu cầu lệch 0,03 KB so với số đo ở đây và ở §15.11 (47,65 KB). Số đo trên một máy, localhost, không có độ trễ mạng; `load` không chờ tile.
 
-### 17.5 Lỗi thật: nút Refresh không xuất hiện ngay sau khi tải trang
+### 17.5 Lỗi thật (đã sửa, §17.10): nút Refresh không xuất hiện ngay sau khi tải trang
 
 **Bằng chứng** (`c03`, ảnh ở `.tmp/e2e-c-gap/`): tải đầy đủ `/notifications` với 1 thông báo, phát một cảnh báo mới trước lần thăm dò đầu.
 
@@ -1414,7 +1414,7 @@ Danh sách cũ, huy hiệu đúng, không có gì mời làm mới. Lần chạy
 
 **Mức độ:** chỉ một lần sau mỗi lần tải đầy đủ trang, tối đa 60 s; huy hiệu vẫn đúng; không mất dữ liệu.
 
-**Hướng sửa, chờ quyết định, chưa thử:** (a) hộp thư yêu cầu một lần thăm dò ngay sau khi tải danh sách, thu hẹp khoảng hở xuống vài mili giây, tốn thêm một request mỗi lần tải trang; (b) lưu số đã biết vào `localStorage` để lần đầu so được, nhưng số cũ có thể sai khi tab khác đã đọc. Đề xuất (a).
+**Hướng đã chọn:** (a) hộp thư lấy số chưa đọc cùng lúc với danh sách, tốn thêm một request mỗi lần tải. Không chọn (b) lưu số vào `localStorage` vì số cũ có thể sai khi tab khác đã đọc. Cách sửa và kết quả ở §17.10.
 
 ### 17.6 Rò rỉ log (đếm trong container, chỉ in số)
 
@@ -1433,11 +1433,12 @@ Mẫu: JWT, refresh token, API key đầy đủ, email `@test.invalid`, mật kh
 
 | # | Nội dung | Loại |
 |---|---|---|
-| 1 | Nút Refresh không có sau khi tải trang (§17.5) | **Lỗi thật**, chưa sửa |
+| 1 | Nút Refresh không có sau khi tải trang (§17.5) | **Lỗi thật**, đã sửa (§17.10) |
 | 2 | SPA không có URL riêng cho từng thông báo: `/notifications/<id của A>` ra trang "Page not found" chung, không phải "not found" theo ngữ cảnh thông báo | Hành vi hiện có; không lộ dữ liệu; "not found" theo ngữ cảnh chỉ có ở API (404 `notification-not-found`) |
 | 3 | `fetch('/')` trong spec hiệu năng bị `connect-src` chặn: đúng CSP, lỗi của spec, đã sửa | Lỗi spec |
 | 4 | Selector `getByLabel('Region')` trùng vùng `aria-labelledby` | Lỗi spec, đã sửa |
 | 5 | Dữ liệu `readings` chỉ một giờ nên biểu đồ thật và bảng chỉ có một mốc | Giới hạn dữ liệu |
+| 6 | Bấm "Load more" trong lúc danh sách đang tải lại làm **hủy** lần tải đó: `loadMore` gọi `freshSignal()` hủy `loadFirst`, và nút không bị khóa khi `loading`. Danh sách cũ ở lại, trang sau được nối vào. Chrome gặp ở `c01` sau read-all: 28 dòng = 20 dòng cũ (19 chưa đọc) + 8 dòng trang sau, DB 29 dòng, 1 chưa đọc | **Lỗi thật nhỏ, có từ trước, chưa sửa** (ngoài phạm vi); suy từ đọc mã và khớp số đo, chưa tái hiện tất định. Chỉ xảy ra trong khoảng thời gian một lần tải lại. Hướng sửa: khóa nút khi `loading` |
 
 ### 17.8 Dọn và trạng thái cuối
 
@@ -1460,3 +1461,31 @@ Sau dọn, `diff` giữa baseline và hiện trạng (bốn database, seed, `rea
 - Hiệu năng qua mạng thật, thiết bị yếu.
 - Khoảng trống trong dữ liệu thật của biểu đồ.
 - Trình duyệt có giao diện, Firefox, Safari.
+
+### 17.10 Sửa lỗi nút Refresh (2026-11-09)
+
+**Quyết định:** hướng (a). Mỗi lần hộp thư tải (`loadFirst`: lần đầu, Refresh, đổi bộ lọc, sau read-all) lấy danh sách và `unread-count` **song song**, dùng số đó làm mốc. Không dùng `localStorage` làm nguồn số mốc.
+
+**Thay đổi** (`8708093`): `useInbox.loadFirst` dùng `Promise.all`; `UnreadPoller.applyBaseline(count)` ghi vào tracker (nguồn `'baseline'`) rồi phát qua `BroadcastChannel`, nên huy hiệu chung và tab khác cập nhật ngay. Lần thăm dò đầu so với mốc. Mốc giảm khi tab này hoặc tab khác đánh dấu đã đọc, giữ nguyên đường cũ. Không lấy được số thì danh sách vẫn hiện và lần thăm dò đầu làm mốc như trước.
+
+**Test:** viết đỏ trước (22 test đỏ), sửa xong 789 test xanh (trước đó 766, thêm 23). Ca: đúng kịch bản lỗi, đồng hồ giả; lấy song song; trả lời theo hai thứ tự; thông báo đến đúng lúc hai yêu cầu trả về (hai chiều); lần tải bị thay thế; `unread-count` lỗi; mốc sau Refresh; mốc sau read-all; đánh dấu đã đọc; huy hiệu; phát qua kênh; hai tab. Các test cũ ngầm giả định "chưa có mốc khi mở" đã đổi sang server trả số thật.
+
+**Thử đột biến:** 13/13 đỏ, SHA-256 của 2 file khôi phục khớp: bỏ lấy song song, không làm mốc, không làm mốc lại sau Refresh, không cập nhật huy hiệu, không giảm mốc khi đọc, đếm sai N (2 biến thể), không phát kênh, lỗi đếm làm hỏng danh sách, không xóa nút, áp dụng số của lần tải đã bị thay, mốc tính là tăng, chỉ lấy số khi chưa biết.
+
+**Kết quả với stack thật** (image frontend build lại, hạn mức Gateway nâng qua biến shell):
+
+| Spec | Edge | Chrome |
+|---|---|---|
+| `c03`: `unread-count` 1 → 2; huy hiệu 2; nút **1**; danh sách 1 dòng; DB 2 dòng | **Đạt** | **Đạt** |
+| `c01`: thông báo đến ngay sau khi tải, không chờ lần thăm dò đầu; nút sau | **Đạt**, 55,5 s | **Đạt**, 55,6 s |
+| `c01`: huy hiệu hai tab (alert / composite) | 55,2 / 59,9 s | 54,8 / 60,0 s |
+| `c01`: so từng dòng UI ↔ DB | 27/27, 27/27, 29/29; 0 lệch | giống |
+| `c04` (2 test) | Đạt | Đạt |
+
+Chrome trượt `c01` ở lần chạy đầu sau khi sửa, tại bước read-all (28 dòng, 19 chưa đọc so với DB 29 và 1). Nguyên nhân xem dòng 6 của §17.7; đã sửa điều kiện chờ trong spec, chạy lại cả hai trình duyệt đều đạt.
+
+**Giới hạn còn lại của cách sửa** (có test `known limit`): thông báo đến giữa hai lần đọc DB của hai yêu cầu song song, được đếm nhưng chưa nằm trong danh sách, sẽ không có nút; huy hiệu vẫn đúng. Khoảng hở chỉ còn bằng chênh lệch giữa hai lần đọc. Chiều ngược lại (đã có trong danh sách, chưa được đếm) cho một nút thừa, vô hại.
+
+**Rò rỉ log** (đếm trong container, đối chứng dương tăng đúng 1 mỗi mẫu, gồm cursor): `frontend` 423 dòng, `gateway` 394, `identity-api` 1022, `notification-worker` 538; mọi mẫu 0.
+
+**Dọn:** xóa có điều kiện `users` 14 (cascade `subscriptions` 10, `refresh_tokens` 20), `notifications` / `notification_deliveries` 763 / 763, `notification_db.subscriptions` 10, `subscription_sync_state` 14, MailHog 20 mail theo ID. `diff` với baseline: **không khác**, `notification-alerts_error` vẫn 1. Gateway về mặc định rồi dừng; chỉ còn `postgres` và `frontend`. Ổ C 6,984 GB trước, 6,979 GB sau.
