@@ -1,6 +1,6 @@
 # EnviroWatch — Thiết kế Frontend Vue 3 + Vite
 
-Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), Bước 2b-2 xong (§14), Bước 3a xong (§15), chờ duyệt trước 3b.
+Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), Bước 2b-2 xong (§14), Bước 3a xong (§15), Bước 3b xong (§16, **B12 trượt, chờ quyết định**), chờ duyệt trước 3c.
 Nguồn sự thật về API: `docs/frontend-handoff.md`; tài liệu này không lặp lại hợp đồng API, chỉ dẫn chiếu theo số route (R1–R25) và số mục.
 
 | Nhãn | Nghĩa |
@@ -1140,3 +1140,169 @@ CSP do trình duyệt áp (B12, điều kiện của Q9); toàn bộ e2e B1–B1
 | `index.html` (489 byte) | Không nén vì dưới `gzip_min_length` |
 | Log nginx | 0 dòng warn trở lên |
 
+## 16. Kết quả Bước 3b (2026-11-09)
+
+Trình duyệt thật (Playwright 1.64.1, headless, `channel` msedge và chrome), gọi Gateway thật qua image frontend đã bật gzip (`cbf16ec`). Spec bổ sung ở `900b544`. Không sửa mã ứng dụng ở bước này.
+
+### 16.1 Tóm tắt
+
+- **B12 TRƯỢT, cần quyết định (§16.4).** Leaflet vi phạm `img-src` trên màn hình bản đồ; 8 màn hình còn lại 0 vi phạm. Không nới CSP. Quyết định Q9 (localStorage) gắn với điều kiện B12 phải đạt, nên điều kiện đó **chưa được đáp ứng**.
+- B1–B11, B13–B15 đạt trên cả Edge và Chrome, với một ngoại lệ về cấu hình: token 60 s làm B4 và B7 vượt số lần làm mới (§16.5).
+- 25 route thật khớp fixture, 0 lệch khóa; `FakeIdentity` khớp Identity thật về xoay và dùng lại token.
+- N4 **bác bỏ** trên cả hai trình duyệt (chênh trung vị 0,35 ms).
+- Rò rỉ log 0 ở cả 4 service, có đối chứng dương. Bốn database và queue về đúng baseline.
+
+### 16.2 Baseline (bật rabbitmq trước, chỉ đọc)
+
+| Hạng mục | Giá trị |
+|---|---|
+| Ổ C | 6,175 GB |
+| Queue (số message) | `alert-measurement-recorded` 0, `environmental-measurement-recorded` 0, `notification-alerts` 0, `notification-alerts_error` **1**, `notification-user-subscriptions` 0 |
+| MailHog | 0 mail |
+| `identity_db` | `SchemaMarkers` 0, `api_keys` 0, `login_throttle` 0, `refresh_tokens` 0, `subscriptions` 0, `users` 0 |
+| `notification_db` | `SchemaMarkers` 0, `notification_deliveries` 0, `notifications` 0, `subscription_sync_state` 0, `subscriptions` 3 (seed, `enabled=false`) |
+| `alert_db` | `SchemaMarkers` 0, `active_alerts` 3, `alert_events` 3, `region_readings` 364 |
+| `environmental_db` | `SchemaMarkers` 0, `readings` 3276, mới nhất 2026-11-07 13:53:21 UTC |
+| Container trước 3b | chỉ `postgres` + `frontend` |
+
+Không bật ingestion / alert, không build mới, không recreate postgres. Lượt chức năng dùng `GATEWAY_RATE_*` nâng qua biến shell; B3, B10, B13 chạy ở hạn mức mặc định (`Account=120` đã kiểm trong container).
+
+### 16.3 Kết quả theo ID
+
+| ID | Nội dung | Edge | Chrome | Số đo |
+|---|---|---|---|---|
+| B1 | CORS POST có Authorization + JSON | Đạt | Đạt | preflight thật |
+| B2 | CORS GET / PUT / PATCH / DELETE | Đạt | Đạt | |
+| B3 | JS đọc `Retry-After`, `X-Request-Id` | Đạt | Đạt | `Retry-After` = 60 |
+| B4 | Refresh đa tab | Đạt* | Đạt* | 1 POST ở token 15 phút và 90 s; **5 POST ở token 60 s** (§16.5) |
+| B5 | Đóng tab giữ khóa | Đạt | Đạt | token 15 phút và 60 s |
+| B6 | Không có Web Locks (lease) | Đạt | Đạt | |
+| B7 | Token hết hạn thật | Đạt* | Đạt* | 1 POST ở token 90 s; **2 POST ở token 60 s** (§16.5) |
+| B8 | Dùng lại refresh token | Đạt | Đạt | phiên kết thúc sạch |
+| B9 | Phiên đa tab (đăng xuất, đổi người) | Đạt | Đạt | |
+| B10 | Hai loại 429 trên giao diện | Đạt một phần | Đạt một phần | câu chữ khác nhau, nút khóa, 1 POST trong 3 s; **spec không kiểm số đếm ngược** |
+| B11 | Thăm dò 3 tab | Đạt | Đạt | 2 lần / 130 s; ẩn hết: 0 thêm trong 130 s; hiện lại: 3 |
+| B12 | CSP mọi màn hình | **TRƯỢT** | **TRƯỢT** | 55 / 48 vi phạm, chỉ ở `/` (§16.4) |
+| B13 | Tile OSM | Đạt | Đạt | 12/12 tile 200; Referer `http://localhost:5173/` |
+| B14 | Luồng chính bằng bàn phím | Đạt | Đạt | |
+| B15 | N4 | Bác bỏ | Bác bỏ | §16.6 |
+
+### 16.4 Kiểm tra bổ sung
+
+**B12: CSP (TRƯỢT).** Listener `securitypolicyviolation` + console trên 9 màn hình:
+
+| Màn hình | Edge | Chrome |
+|---|---|---|
+| `/` (bản đồ, hai lớp phủ, popup) | **55** | **48** |
+| `/regions/hanoi`, `/login`, `/register`, 404, `/subscriptions`, `/notifications`, `/account`, `/admin/users` | 0 | 0 |
+
+Cả 55 và 48 đều cùng một loại, nguyên văn ở console: `Loading the image 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=' violates the following Content Security Policy directive: "img-src 'self' https://tile.openstreetmap.org". The action has been blocked.` Không có lỗi console nào khác.
+
+Nguyên nhân (đọc mã Leaflet 1.9.4, `TileLayer.js` dòng 249 và 269): khi hủy hoặc gỡ tile, Leaflet gán `Util.emptyImageUrl` (GIF `data:`) vào `src` để hủy tải. Script chẩn đoán đo được:
+
+| Giai đoạn | Vi phạm | Tile tải xong / hỏng |
+|---|---|---|
+| Sau tải trang, không thao tác | 0 | 11 / 1 (Edge), 12 / 0 (Chrome) |
+| Sau mở popup (bản đồ tự cuộn) | 52 | 20 / 0 |
+| Sau zoom | 72 | 12 / 0 |
+
+Bản đồ vẫn hiển thị đúng (ảnh chụp không thấy tile hỏng), nhưng tiêu chí 0 vi phạm không đạt. **Chưa đo** việc gán bị CSP chặn có còn hủy được request đang tải hay không. Tile hỏng duy nhất ở Edge lúc đầu không lặp lại, chưa rõ nguyên nhân.
+
+Hướng xử lý, chờ quyết định, **chưa thử**:
+
+| Hướng | Được | Mất |
+|---|---|---|
+| (a) Lớp con `TileLayer` ghi đè hai chỗ gán, dùng `src = ''` | Giữ nguyên CSP §6.1 | Dựa vào phương thức riêng của Leaflet (đã ghim 1.9.4), cần test |
+| (b) Thêm `data:` vào `img-src` | Một dòng | Nới CSP cho mọi ảnh `data:` (không có cách cho phép riêng một URI) |
+| (c) Chấp nhận vi phạm | Không đổi gì | Console ồn, B12 và điều kiện Q9 không đạt |
+
+Đề xuất (a). `b12-csp` được giữ đỏ, không nới tiêu chí.
+
+**B16: 25 route.** Đủ 25/25 route, 31 lần so, **0 lệch** tập khóa JSON và mã trạng thái so với `tests/fixtures/handoff.ts` trên cả hai trình duyệt, gồm ProblemDetails của service và Gateway. Admin: tài khoản `@test.invalid` được cấp bằng CLI và thu hồi trong `finally`; kiểm trong DB trước khi dọn: 0 tài khoản thử còn vai trò admin. `FakeIdentity` khớp service thật: tập khóa khi login và refresh, 401 + cùng `type` khi dùng lại, token kế tiếp cũng 401, access token bị thu hồi ngay.
+
+**B17: uPlot.** Canvas 1110 × 280, có pixel vẽ. Dữ liệu thật: **không tìm được khoảng trống**, vì cả 9 chu kỳ đều nằm trong giờ 2026-11-07 13:00 UTC (252 mẫu `aqi` / 28 vùng), biểu đồ 7 ngày chỉ là một cụm 7 cột pixel. Vì vậy dải và ngắt đoạn được kiểm bằng uPlot thật với phản hồi R4 giả lập tại tầng route:
+
+| Chuỗi | Cột có đường | Pixel dải | Lỗ dài nhất / khoảng |
+|---|---|---|---|
+| Liên tục 24 giờ | 1012 | 95 215 | 0 / 1011 |
+| Thiếu 8 giờ | 626 | 57 910 | 386 / 1011 |
+
+Số đo giống hệt nhau trên Edge và Chrome. Nút "View as table" cho 24 dòng.
+
+**B18: Leaflet.** Container 738 × 520; 28 marker; danh sách 28 liên kết; marker nhận focus và Enter mở popup; lớp gió cho 28 mũi tên, `aria-pressed` đúng.
+
+### 16.5 B4, B5, B7 với Identity tạm
+
+Identity tạm bằng `docker compose run -d --no-deps --use-aliases -e Jwt__AccessTokenLifetime=...`, không đổi `.env`. Đếm ở tầng route của trình duyệt và đối chiếu dòng `POST id-refresh` trong log Gateway.
+
+| Thời hạn token | Spec | Trình duyệt | Log Gateway | Kết quả |
+|---|---|---|---|---|
+| 15 phút (thường) | B4 | 1 | | Đạt |
+| 60 s | B4 | **5** | 6 (cả đăng nhập, mở tab) | Trượt |
+| 60 s | B5 | | | Đạt |
+| 60 s | B7 | **2** | 4 | Trượt ở số lần; thao tác vẫn thành công |
+| 90 s (đối chứng) | B4 | 1 | 1 | Đạt |
+| 90 s (đối chứng) | B7 | 1 | 1 | Đạt |
+
+Hai trình duyệt cho số giống nhau. Đây là hệ quả cấu hình đã dự đoán, không phải lỗi đa tab: `PROACTIVE_WINDOW_MS` = 60 s không nhỏ hơn thời hạn 60 s, nên token vừa cấp đã nằm trong cửa sổ làm mới và mỗi yêu cầu đều làm mới. Các lần làm mới vẫn nối tiếp nhau đúng, phiên không bị kết thúc. Với 15 phút mặc định không xảy ra; nếu sau này giảm thời hạn access token xuống ≤ 60 s thì phải đổi cửa sổ. Spec B7 đã ghi rõ dùng 90 s.
+
+### 16.6 B15: N4 theo giao thức §8.3
+
+n = 150 mỗi nhóm, tiêu chí đặt trước (≥ 30 ms xác nhận, < 10 ms bác bỏ):
+
+| Trình duyệt | Trung vị POST | Trung vị GET | Chênh | Kết luận |
+|---|---|---|---|---|
+| Edge | 4,65 ms | 4,30 ms | 0,35 ms | **Bác bỏ** |
+| Chrome | 4,60 ms | 4,25 ms | 0,35 ms | **Bác bỏ** |
+
+Khoảng 51 ms của N4 không xuất hiện trên trình duyệt thật ở localhost.
+
+### 16.7 Rò rỉ log (đếm trong container, chỉ in số)
+
+Mẫu: JWT, refresh token, API key đầy đủ, email `@test.invalid`, mật khẩu thử, khóa ký, khóa nội bộ. Mỗi lần đếm đều chèn một dòng đối chứng cho từng mẫu và mẫu đó phải tăng đúng 1.
+
+| Container | Dòng log | Mọi mẫu | Đối chứng |
+|---|---|---|---|
+| `identity-api` | 872 | 0 | 1 mỗi mẫu |
+| Identity tạm 60 s / 90 s (đếm trước khi xóa) | 34 / 25 | 0 | 1 mỗi mẫu |
+| `gateway` hạn mức nâng (đếm trước khi recreate) | 1499 | 0 | 1 mỗi mẫu |
+| `gateway` hạn mức mặc định | 129 | 0 | 1 mỗi mẫu |
+| `notification-worker` | 287 | 0 | 1 mỗi mẫu (không có khóa nội bộ) |
+| `frontend` | 1300 | 0 | 1 mỗi mẫu (không có khóa nào) |
+
+### 16.8 Điểm trái dự đoán và lỗi thật
+
+| # | Nội dung | Loại | Trạng thái |
+|---|---|---|---|
+| 1 | Leaflet gán ảnh `data:` khi hủy tile, vi phạm `img-src` | **Lỗi thật**, thiết kế §6.1 không lường trước | Chờ quyết định, không sửa |
+| 2 | Token ≤ 60 s làm mới ở mọi yêu cầu | Hệ quả cấu hình, không xảy ra ở mặc định | Ghi nhận |
+| 3 | Spec B10 không kiểm số đếm ngược trên trình duyệt | Thiếu sót của spec | Xem §16.10 |
+| 4 | Dữ liệu `readings` chỉ nằm trong một giờ, không có khoảng trống thật | Giới hạn dữ liệu | Đã giả lập R4 |
+| 5 | Một tile hỏng ở Edge trong lần chẩn đoán đầu | Chưa rõ, không lặp lại | Ghi nhận |
+
+Ảnh chụp lỗi và log ở `.tmp/e2e-edge1`, `.tmp/e2e-chr1`, `.tmp/e2e-short-*`.
+
+### 16.9 Dọn và trạng thái cuối
+
+Số dòng in trước khi xóa, điều kiện là `@test.invalid` hoặc `user_id` của các tài khoản đó:
+
+| Bảng | Xóa |
+|---|---|
+| `identity_db.users` (cascade `subscriptions` 2, `refresh_tokens` 89, `api_keys` 2) | 47 |
+| `identity_db.login_throttle` (theo SHA-256 email) | 4 |
+| `notification_db.notification_deliveries` / `notifications` | 7 / 7 |
+| `notification_db.subscriptions` (không chạm seed) / `subscription_sync_state` | 4 / 47 |
+| MailHog (theo ID, mọi người nhận `test.invalid`) | 4 |
+
+Sau dọn, số dòng từng bảng ở bốn database **giống hệt baseline** §16.2 (seed 3 dòng vẫn `enabled=false`, `readings` mới nhất không đổi); queue giống baseline, `notification-alerts_error` vẫn 1; MailHog 0.
+
+Trạng thái cuối: chỉ `postgres` và `frontend` chạy; các service khác đã dừng, service trước RabbitMQ. Không `down -v`, không prune, không đổi `.env`. Ổ C: 6,175 GB trước, 6,155 GB sau, không xuống dưới 5 GB. Frontend vẫn 764 test xanh.
+
+### 16.10 Còn [chưa kiểm]
+
+- Số đếm ngược ở B10 trên trình duyệt thật (test đơn vị có, spec e2e thì không).
+- Gán `data:` bị CSP chặn có còn hủy được request tile đang tải hay không.
+- Tab bị ẩn thật: `setHidden` ở B7, B11 chỉ là mô phỏng.
+- Khoảng trống trong dữ liệu thật của biểu đồ (§16.4, B17).
+- Mức N4 ngoài localhost; §16.6 chỉ đo trên một máy.
+- Trình duyệt có giao diện (mọi lượt đều headless), Firefox và Safari.
