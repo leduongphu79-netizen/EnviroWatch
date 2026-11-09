@@ -554,4 +554,6 @@ Trần 20 lần restart: **[chưa kiểm hành vi tới trần]**, chỉ xác nh
 
 **Đã dừng, chưa làm:** d3 trên Chrome, toàn bộ 3d (e, f, xóa volume và image), cập nhật `CLAUDE.md`.
 
+**Làm rõ tiêu chí d3.4 (chủ dự án, 2026-11-09):** "trang trở lại bình thường" bao gồm **thông báo lỗi kết nối biến mất khi tải lại thành công**. Assertion trong `s06` giữ nguyên; lỗi được sửa ở frontend.
+
 **Phụ:** rò rỉ log mọi mẫu 0, đối chứng dương đúng (gồm token WAQI). R6 đỉnh 21,7 % (117 mẫu từ đầu lượt), 0 `OOMKilled`. `wsl-crashes` 2 file, 302,9 MB, không đổi. Dừng đúng thứ tự, `down` không `-v`; `diff` baseline **rỗng**; `FinishedAt` chính chỉ đổi ở bước baseline. Ổ C 6,937 GB đầu, 6,935 GB cuối. Còn lại: `envirowatch-st_postgres-data`, volume ẩn danh `b1e052f6…`, 5 image `envirowatch-st-*`.
