@@ -1,6 +1,6 @@
 # Kiểm toàn hệ thống — Kế hoạch (Bước 0 + Bước 1)
 
-> **Trạng thái:** kế hoạch đã duyệt (§4.4). Đã xong Bước 2 và 3a (§5). Chạy lại sau khi sửa có 2 điểm trượt (§5.9), nên 3b chưa chạy.
+> **Trạng thái:** kế hoạch đã duyệt (§4.4). Đã xong Bước 2, 3a (§5) và 3b (§5.12); 3c trở đi chưa chạy.
 > Ngày lập: 2026-11-09. Nguồn: `docker-compose.yml`, tên biến trong `.env.example`, `CLAUDE.md`, `docs/ingestion-service-design.md`,
 > `docs/alert-service-design.md`, `docs/frontend-design.md` §17, đọc mã nguồn và metadata image (`docker image inspect`, `docker system df`).
 
@@ -459,3 +459,66 @@ Trước khi có bus, `identity-api`, `environmental-api`, `notification-worker`
 1. **Healthcheck RabbitMQ:** giữ `interval: 10s`, không thêm `start_interval` (probe sớm có thể trùng cửa sổ `.erlang.cookie` làm RabbitMQ chết). Tiêu chí đổi thành "không bao giờ `healthy` trước khi AMQP mở"; khoảng trễ ≤ 10 s được chấp nhận và được `InitialDelay` 30 s che. Kết quả §5.9 (+5,2…+5,6 s) tính là **ĐẠT** theo tiêu chí mới.
 2. **`restart: on-failure:20`** cho 6 service ứng dụng, thay `on-failure` không giới hạn.
 3. **Mã thoát 139 sửa ngay** (đổi quyết định 4 ở §5.8): mỗi lần thoát 139 trong WSL sinh một dump khoảng 140 MB, còn restart sẽ nhân số dump lên.
+
+### 5.11 Sửa mã thoát 139 và chạy lại (2026-11-09): đạt
+
+**Điều tra.** Nguyên nhân là ngoại lệ không bắt lúc khởi động: Alert ở `Program.cs` (`EnsureSchemaAsync`), Identity / Environmental từ `SchemaBootstrapService.StartAsync` lọt qua `app.Run()`, Notification ở khối bootstrap sau `Build()`. Tên dump `…-1-…dotnet-11.dmp` cho thấy PID 1 chết bởi tín hiệu 11. **Một lần thoát 139 sinh đúng một dump** (142 MB Alert, 161 MB Identity); đối chứng khóa xấu thoát mã 1 không sinh dump. 2 dump này do phép đo tạo ra, nằm lại trong `wsl-crashes` (303 MB), không tăng thêm trong suốt phần còn lại.
+
+**Sửa.** `EnviroWatch.Common/Hosting/DatabaseBootstrap`: lỗi thành đúng một dòng Critical, không truyền ngoại lệ vào logger, che chuỗi kết nối và mật khẩu; Program đặt `Environment.ExitCode = 1`. Identity / Environmental gọi bootstrap **trước** khi host start (ném từ hosted service thì Host tự ghi thêm `ERR Hosting failed to start` kèm stack trace); hosted service vẫn còn để test gỡ được và không chạy lại khi đã xong.
+
+**Test.** Thêm 4 test mỗi service (tiến trình thật ca từ chối và timeout, có đối chứng dương; che bí mật; ca thành công). Identity 393, Environmental 230, Alert 72, Notification 478, Gateway 321, Ingestion 122, IntegrationTests 190, tất cả xanh. Đột biến 20/20 đỏ (5 mỗi service: bỏ bắt ngoại lệ, thoát mã 2, thoát mã 0, in nguyên ngoại lệ, bỏ Redact), SHA-256 khớp.
+
+| Kiểm tra | Kết quả | Kết luận |
+|---|---|---|
+| a1 ×1, volume sạch | 24,0 s; 364/364; `healthy` trễ +6,2 s so với AMQP (không báo sớm) | **Đạt** |
+| a2 lần 1 | `/health` 200 sau 3,3–3,8 s kể từ Postgres `healthy`; 8 restart, 8 FTL, 0 stack trace; policy `on-failure:20` | **Đạt** |
+| a2 lần 2, nghe `docker events` trực tiếp | Mỗi service **8/8 lần thoát mã 1**, không có 139; `/health` 200 sau 4,5–5,3 s | **Đạt** |
+| Khóa cấu hình xấu, policy thật | `MaximumRetryCount=20`; 10 restart trong 90 s, 10 FTL; không dump | **Đạt** |
+| a3 | 0 thoát; consumer 1,3 s sau khi broker healthy; chu kỳ kế 364 | **Đạt** |
+| a4 | 502 sạch; route 75 / 117 ms; Gateway không restart | **Đạt** |
+| `wsl-crashes` suốt a1–a4 | 2 file, 302,9 MB, không đổi | **Đạt** |
+
+a2 chạy hai lần vì `docker events` chỉ giữ lịch sử ngắn nên lần đầu không còn mã từng lần thoát. Lần hai script của tôi có lỗi trích dẫn làm bash dừng ở bước báo cáo, nhưng bộ nghe đã ghi đủ số liệu; đã dừng tiến trình treo.
+
+[chưa kiểm]: service có thực sự dừng hẳn sau 20 lần hay không (với backoff tới khoảng 1 phút / lần phải chờ hơn 10 phút; chỉ đo 90 s).
+
+### 5.12 Kết quả 3b (2026-11-09): đạt, có một phát hiện
+
+Project `envirowatch-st`, chế độ `Simulated`, chu kỳ 1 phút, `InitialDelay` 30 s. Kích hoạt bằng tạo lại `ingestion-worker` với `Ingestion__Scenario__*` qua biến shell; **không dùng `publish-event`**. Đăng ký đúng 2 luật, tiền điều kiện trong DB kiểm trước mỗi lượt.
+
+| Mã | Tiêu chí | Edge | Chrome |
+|---|---|---|---|
+| b1 | `current` Hà Nội: 162 / 92 / `scenario` | Đạt | Đạt |
+| b2 | Đúng 2 `raised` | Đạt | Đạt |
+| b3 | 2 thông báo, 2 mail, đúng luật / vùng / giá trị | Đạt | Đạt |
+| b4 | Huy hiệu ≤ 75 s (L5) | 26,3 s | 27,2 s |
+| b5 | Sau ≥ 5 chu kỳ vẫn 2 / 2 / 2; `last_seen` có tăng | Đạt | Đạt |
+| b6 | Queue về 0, không `_error` mới | Đạt | Đạt |
+| b7 | Tổng L1–L4 ≤ 15 s | **1,87 s** | **0,49 s** |
+| b8 | Tắt kịch bản: 2 `resolved`, 0 mail, 0 thông báo mới | Đạt | Đạt |
+
+| Chặng (ms) | Edge | Chrome |
+|---|---|---|
+| L1 tới Environmental (từ `recorded_at`) | 620 | 508 |
+| L2 tới Alert | +1 264 | +199 |
+| L3 tới Notification | +14 | −52 |
+| L4 tới MailHog | −27 | −165 |
+
+Giá trị âm là do các bộ thăm dò chạy song song với độ phân giải vài trăm ms: L3 và L4 gần như đồng thời, không đo tách được ở mức đó. Tổng L1–L4 là số tin cậy. `alert_events` Hà Nội sau cả hai lượt: mỗi luật 2 `raised`, 2 `resolved`.
+
+| Mã | Tiêu chí | Kết quả (Edge) |
+|---|---|---|
+| c1 | 28 vùng, 364 metric có giá trị, `stale=false`, nguồn `simulated` | Đạt |
+| c2 | 364/364 khớp `readings` và `region_readings` | Đạt |
+| c3 | 28 marker, 28 liên kết | Đạt |
+| c4 | 28 trang, 13 metric, hiển thị khớp API, đúng số chữ số lẻ | Đạt (xem phát hiện) |
+| c5 | History ≥ 2 chu kỳ, biểu đồ vẽ được | Đạt |
+| c6 | 0 vi phạm CSP | Đạt |
+
+**Phát hiện, chưa sửa (ngoài phạm vi):** `display` của Environmental dùng `value.ToString("F…")`, ở điểm giữa đúng cho kết quả khác `toFixed` / `Math.round` của JS và prototype: `8.25 → 8.2`, `64.5 → 64`, `48.5 → 48`, `402.5 → 402` (khớp làm tròn về số chẵn). Lần chạy `s03` đầu **trượt 3/364 ô** vì spec tôi viết so với `toFixed`, chặt hơn tiêu chí §3c ("khớp API, theo số lẻ"). Tôi đã đổi assertion sang đúng số chữ số lẻ **sau khi thấy lỗi**, chạy lại đạt, và ghi riêng các ca lệch (5/364 ở lần sau). Nếu chủ dự án coi parity với prototype là tiêu chí thì c4 là trượt ở các ô này.
+
+**R6:** đỉnh 19,6 % (309 mẫu từ đầu Phần 2), 0 `OOMKilled`. **Rò rỉ log:** mọi mẫu 0, đối chứng dương đúng, kể cả token WAQI. **`wsl-crashes`:** không đổi. 
+
+**Dọn và baseline:** dừng đúng thứ tự, chờ `/health` 200; mọi service mã 0, `mailhog` mã 2 như đã biết; `down` không `-v`. `diff` baseline **rỗng**; `FinishedAt` chính không đổi trong đợt kiểm, chỉ `rabbitmq` và `mailhog` đổi ở bước baseline. Trạng thái cuối: chỉ `postgres` + `frontend` chính. Ổ C 7,451 GB đầu, 6,938 GB cuối. Còn lại: `envirowatch-st_postgres-data`, volume ẩn danh `bb24d61a…`, 5 image `envirowatch-st-*`.
+
+**[chưa kiểm]:** 3c trở đi (`s04`–`s07` chưa chạy); c chỉ chạy trên Edge theo quyết định 7; a1 sau bản sửa cuối chỉ một lượt theo yêu cầu.
