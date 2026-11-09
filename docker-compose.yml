@@ -53,7 +53,7 @@ services:
       context: .
       dockerfile: src/Services/Identity/EnviroWatch.Identity.Api/Dockerfile
     container_name: envirowatch-identity-api
-    restart: on-failure
+    restart: on-failure:20
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
@@ -82,7 +82,7 @@ services:
       context: .
       dockerfile: src/Services/Environmental/EnviroWatch.Environmental.Api/Dockerfile
     container_name: envirowatch-environmental-api
-    restart: on-failure
+    restart: on-failure:20
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
@@ -102,7 +102,7 @@ services:
       context: .
       dockerfile: src/Services/Ingestion/EnviroWatch.Ingestion.Worker/Dockerfile
     container_name: envirowatch-ingestion-worker
-    restart: on-failure
+    restart: on-failure:20
     environment:
       DOTNET_ENVIRONMENT: Production
       RabbitMq__Host: rabbitmq
@@ -124,7 +124,7 @@ services:
       context: .
       dockerfile: src/Services/Alert/EnviroWatch.Alert.Worker/Dockerfile
     container_name: envirowatch-alert-worker
-    restart: on-failure
+    restart: on-failure:20
     environment:
       DOTNET_ENVIRONMENT: Production
       ConnectionStrings__Default: Host=postgres;Port=5432;Database=alert_db;Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}
@@ -142,7 +142,7 @@ services:
       context: .
       dockerfile: src/Services/Notification/EnviroWatch.Notification.Worker/Dockerfile
     container_name: envirowatch-notification-worker
-    restart: on-failure
+    restart: on-failure:20
     environment:
       DOTNET_ENVIRONMENT: Production
       ASPNETCORE_ENVIRONMENT: Production
@@ -175,7 +175,7 @@ services:
       context: .
       dockerfile: src/Gateway/EnviroWatch.Gateway/Dockerfile
     container_name: envirowatch-gateway
-    restart: on-failure
+    restart: on-failure:20
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
