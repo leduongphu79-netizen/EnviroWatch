@@ -20,6 +20,7 @@ weather, UV, noise) theo kiến trúc microservices.
 - **Email dev:** MailHog
 - **Test:** xUnit + Testcontainers (PostgreSql, RabbitMq)
 - **Deployment:** Docker Compose
+- **Frontend:** Vue 3 + vue-router 4 + Vite, TypeScript 6 strict, Leaflet, uPlot; test Vitest + Playwright (mục Frontend)
 
 ## Môi trường (kiểm tra ngày 2026-11-04)
 
@@ -115,7 +116,7 @@ hiện các con số dưới đây đang đồng nhất, giữ nguyên như vậ
 
 ### Docker base image
 
-Mọi Dockerfile dùng **2 stage** với cùng một cặp tag — build bằng SDK, chạy bằng
+Mọi Dockerfile .NET dùng **2 stage** với cùng một cặp tag — build bằng SDK, chạy bằng
 ASP.NET runtime:
 
 | Stage | Image |
@@ -123,7 +124,7 @@ ASP.NET runtime:
 | `build` | `mcr.microsoft.com/dotnet/sdk:10.0` |
 | `runtime` | `mcr.microsoft.com/dotnet/aspnet:10.0` |
 
-Áp dụng cho cả 6 Dockerfile: Gateway, Identity.Api, Environmental.Api,
+Áp dụng cho 6 Dockerfile .NET: Gateway, Identity.Api, Environmental.Api,
 Ingestion.Worker, Alert.Worker, Notification.Worker.
 
 **Vì sao 3 worker cũng dùng `aspnet:10.0` chứ không phải `runtime:10.0`:**
@@ -131,6 +132,8 @@ Ingestion.Worker, Alert.Worker, Notification.Worker.
 mà cả 3 worker đều reference Common → container nền `runtime:10.0` thiếu shared
 framework ASP.NET Core và app chết lúc startup. **Đừng đổi lại thành `runtime:10.0`**
 khi nào worker còn phụ thuộc Common. Riêng Notification.Worker còn chạy Kestrel (mục Notification API).
+
+Riêng `frontend/Dockerfile`: `node:24.16.0-alpine3.24` → `nginxinc/nginx-unprivileged:1.30.6-alpine3.24` (mục Frontend).
 
 Image hạ tầng (xem `docker-compose.yml`): `postgres:16-alpine`,
 `rabbitmq:3.13-management-alpine`, MailHog.
@@ -146,6 +149,7 @@ docker-compose.yml
 scripts/init-db/init-multiple-dbs.sh   # tạo 4 database khi Postgres khởi động lần đầu
 .github/workflows/ci.yml
 docs/
+frontend/                        # Vue 3 + Vite, KHÔNG nằm trong dotnet test (mục Frontend)
 tools/
   publish-event.mjs              # publish thủ công event (RabbitMQ Management API + envelope MassTransit)
 src/
@@ -184,6 +188,7 @@ tests/
 
 | Dịch vụ              | Host  | Container | Ghi chú                             |
 |----------------------|-------|-----------|-------------------------------------|
+| Frontend (nginx)     | 5173  | 8080      | `FRONTEND_PORT`. Chỉ gọi API qua Gateway, không proxy |
 | Gateway (YARP)       | 5000  | 8080      | cổng vào duy nhất ra ngoài; allowlist 25 route → `/api/v1/*` của service (xem mục Gateway) |
 | Identity.Api         | 5001  | 8080      | JWT, API key, subscription          |
 | Environmental.Api    | 5002  | 8080      | time-series readings, REST `/api/v1/*` |
@@ -197,6 +202,8 @@ tests/
 | MailHog UI           | 8025  | 8025      |                                     |
 
 Mọi host port có thể override qua `.env` (xem `.env.example`).
+
+CORS của Gateway chỉ cho đúng một origin `http://localhost:5173`: đổi `FRONTEND_PORT` thì phải đổi `GATEWAY_CORS_ORIGIN` theo.
 
 ## Quyết định kiến trúc đã chốt
 
@@ -298,6 +305,7 @@ curl http://localhost:5000/health
 curl http://localhost:5001/health
 curl http://localhost:5002/health
 curl http://localhost:5003/health
+curl http://localhost:5173/health
 ```
 
 RabbitMQ UI: http://localhost:15672 (guest/guest)
@@ -311,7 +319,7 @@ dotnet build
 dotnet test
 ```
 
-Số test (đếm lại 2026-11-08, tất cả xanh; tổng **1774**):
+Số test .NET (đếm lại 2026-11-08, tất cả xanh; tổng **1774**; không có commit .NET nào sau mốc đó), cộng frontend (`npm test`, chạy lại 2026-11-09): **tổng 2563**.
 
 | Project | Số test | Cần chạy sẵn |
 |---|---|---|
@@ -322,6 +330,7 @@ Số test (đếm lại 2026-11-08, tất cả xanh; tổng **1774**):
 | `EnviroWatch.Environmental.Api.Tests` | 226 | `postgres` |
 | `EnviroWatch.Alert.Worker.Tests` | 68 | `postgres`, `rabbitmq` |
 | `EnviroWatch.Ingestion.Worker.Tests` | 106 | không |
+| `frontend` (Vitest, không thuộc `dotnet test`) | 789 | không |
 
 Mọi test dùng database / vhost riêng và tự dọn, không chạm dữ liệu của service đang chạy.
 
@@ -723,7 +732,7 @@ Thiết kế + quyết định + kết quả: `docs/subscription-sync-design.md`
   - Dữ liệu thử chỉ `@test.invalid`, dọn bằng `DELETE` có điều kiện; bốn database về đúng baseline (ngoại lệ: 3 dòng seed `enabled=false`).
 - **TODO:**
   - **BẮT BUỘC trước SMTP thật hoặc triển khai công khai:** xác minh email (snapshot thêm `EmailVerified`, cần thêm route ở Gateway; thiết kế §7 phương án b).
-  - Liên kết hủy đăng ký trong mail khi Vue có trang quản lý.
+  - Liên kết hủy đăng ký trong mail (trang `/subscriptions` của frontend đã có).
   - CI (`.github/workflows/ci.yml`) chạy `dotnet test` cả solution nhưng không khai báo `postgres` / `rabbitmq` nên có thể đỏ: thêm service hoặc phân nhóm test (Phase 3).
   - Phase 3: health check riêng báo Degraded khi backlog tồn tại quá một ngưỡng thời gian.
 - **Bài học vận hành:**
@@ -764,8 +773,43 @@ MassTransit, sweeper và bootstrap giữ nguyên thứ tự, Kestrel start sau c
   | — | `RabbitMq:VirtualHost` | Mặc định `/`, compose không đặt; dùng cho test tiến trình thật |
 
 - **JWT:** sao chép tham số và quy tắc khóa của Identity / Gateway (HS256, iss, aud, skew 30 s, `sub` Guid, `role` hợp lệ; không có `token_version`). `NotificationIdentityCrossCheckTests` + bộ ca chung `JwtKeyCorpus` (IntegrationTests) đỏ nếu lệch. Không tin header danh tính.
-- **Khuyến nghị cho Vue:** thăm dò `unread-count` mỗi 60 s, dừng khi `document.hidden`, chỉ một tab đại diện, tôn trọng `Retry-After`. Một tab thăm dò 30 s chỉ tốn 1,7 % ngân sách 120 / phút; khoảng 55 tab mới chạm trần (giả định 10 thao tác / phút).
+- **Frontend làm đúng khuyến nghị:** thăm dò `unread-count` mỗi 60 s, dừng khi `document.hidden`, chỉ một tab đại diện, tôn trọng `Retry-After`. Một tab thăm dò 30 s chỉ tốn 1,7 % ngân sách 120 / phút; khoảng 55 tab mới chạm trần (giả định 10 thao tác / phút).
 - **Đã chạy end-to-end** (Bước 3a–3c, 2026-11-08): khóa JWT thật; qua Gateway và cổng 5003; IDOR hai chiều 404 giống từng byte; token 60 s → 401 lúc +90,1 s; 120 yêu cầu → 429, `Retry-After` 60; `read_at` khớp DB 183/183; EXPLAIN không Seq Scan; rò rỉ log 0 có đối chứng; bốn database về baseline.
+
+## Frontend (Phase 2 — đã xong)
+
+Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đã chốt, §12–§17 kết quả từng bước). Hợp đồng API: `docs/frontend-handoff.md`.
+
+- **Phiên bản:** `vue` 3.5.44, `vue-router` 4.6.4, `leaflet` 1.9.4, `uplot` 1.6.32; dev: `vite` 8.3.5, `@vitejs/plugin-vue` 6.0.10, `typescript` 6.0.3 (strict), `vue-tsc` 3.3.13, `vitest` 5.0.5,
+  `@vue/test-utils` 2.5.1, `jsdom` 30.1.3, `@playwright/test` 1.64.1, `@types/leaflet` 1.9.22. **Đúng 13 package, ghim chính xác** (không `^`), chính sách **bản ≥ 14 ngày tuổi**. **Không** Pinia, ESLint, axios.
+  Node ≥ 24.15. Cài bằng `npm ci --ignore-scripts`. E2E dùng Edge / Chrome có sẵn (`channel`), **không** `playwright install`.
+- **Cấu trúc `frontend/`:** `src/api/` (`client.ts` là nơi duy nhất gọi `fetch`), `src/auth/` và `src/notifications/` (TS thuần), `src/ratelimit/`, `src/data/`, `src/map/`, `src/chart/`, `src/app/`, `src/router/`, `src/composables/`, `src/components/`,
+  `src/views/`; `tests/` (`unit/`, `component/`, `fakes/`, `fixtures/`, `helpers/`); `e2e/` (xem `e2e/README.md`); `nginx/`, `Dockerfile`.
+- **Cấu hình — chỉ giá trị công khai:**
+
+  | Biến | Nơi đặt | Ghi chú |
+  |---|---|---|
+  | `VITE_API_BASE_URL` | `frontend/.env` khi `npm run dev`; build arg khi Docker | Origin của Gateway; nằm trong bundle |
+  | `FRONTEND_API_ORIGIN` | `.env` gốc → compose | Giá trị của build arg `VITE_API_BASE_URL`, mặc định `http://localhost:5000`. Đổi thì phải build lại |
+  | `FRONTEND_PORT` | `.env` gốc → compose | Mặc định 5173; đổi thì đổi `GATEWAY_CORS_ORIGIN` |
+
+  ⚠️ `envDir` là `frontend/`: **không bao giờ** trỏ về `.env` gốc (mọi `VITE_*` đi thẳng vào bundle).
+- **Chạy:** dev `cd frontend && npm run dev` (`strictPort`: cổng 5173 bận thì báo lỗi, không nhảy cổng khác). Docker `docker compose up -d frontend` (thêm `--build` khi đổi mã); service không có `depends_on`, Gateway phải được bật riêng.
+- **Test:** `npm test` (**789** test, 25 file), `npm run typecheck` (vue-tsc), `npm run build`. JS ban đầu trên đường truyền 47,65 KB gzip (130,37 KB chưa nén); image 90,8 MB.
+- **E2E (Playwright, 32 test / 22 file, không nằm trong `dotnet test`):** `cd frontend && npx playwright test e2e/<spec>`, `E2E_CHANNEL=chrome` để đổi trình duyệt. Cần stack chạy (frontend, gateway, identity-api, environmental-api, notification-worker, postgres, rabbitmq, mailhog); dữ liệu
+  chỉ `@test.invalid`, dọn theo `e2e/README.md`; đặt `TMP` / `TEMP` / `npm_config_cache` vào `.tmp/`. Lượt chức năng nâng hạn mức bằng biến shell `GATEWAY_RATE_*`; B3, B10 chạy ở hạn mức mặc định; B7 cần Identity tạm `Jwt__AccessTokenLifetime=00:01:30` và `E2E_SHORT_TOKEN=1`.
+- **Xác thực:** phiên trong `localStorage` (`ew.session`; rủi ro XSS đã chấp nhận, Q9). Làm mới **đúng một lần giữa các tab** bằng Web Locks `ew-refresh`, dự phòng hợp đồng thuê `ew.refresh.lease` (đã đo: 3 tab = 1 POST ở cả trình duyệt lẫn log Gateway).
+  Làm mới chủ động khi token còn ≤ 60 s. **Chỉ `401 invalid-refresh-token` mới kết thúc phiên.** Request bị 401 được thử lại **đúng một lần**. Đăng xuất / đổi tài khoản lan sang tab khác qua sự kiện `storage`; đổi người thì tab cũ tải lại, không lộ dữ liệu người trước.
+  ⚠️ Không giảm thời hạn access token xuống ≤ 60 s mà không đổi cửa sổ làm mới: khi đó mọi request đều làm mới (đã thấy ở token 60 s).
+- **Thăm dò thông báo:** `unread-count` mỗi 60 s, **một tab đại diện** (khóa `ew-poll-unread`, chỉ tab đang hiện, dự phòng `ew.poll.leader`), tab khác nhận qua `BroadcastChannel('ew-unread')`; 429 thì chặn cả scope. Danh sách hộp thư **không tự thu**: số tăng thì hiện nút
+  **"N new notifications — Refresh"** trong vùng `aria-live`. Mỗi lần hộp thư tải, danh sách và `unread-count` được lấy **song song** làm mốc (cập nhật huy hiệu và phát sang tab khác); `localStorage` không phải nguồn số mốc.
+- **CSP (`frontend/nginx/security-headers.conf`) và bài học:**
+  - `img-src 'self' data: https://tile.openstreetmap.org`: Leaflet 1.9.4 gán GIF `data:` khi hủy / gỡ tile. `data:` trong `img-src` không chạy được script và không có đường ra mạng (`connect-src` vẫn chặn), nên điều kiện Q9 (CSP vẫn chặn XSS đọc token) còn nguyên. **Không** thêm `https:`, `*` hay nguồn khác; **không** nới `script-src`, `style-src`, `connect-src`.
+  - Trong nginx, `add_header` ở `location` **ghi đè** header cấp `server`: mọi `location` phải `include security-headers.conf`; luôn kiểm cả đường 404.
+  - `Referrer-Policy` **không được** là `no-referrer` (tile OSM cần Referer); đang dùng `strict-origin-when-cross-origin`.
+  - gzip bật ở nginx cho JS, CSS, JSON, SVG. `connect-src` của CSP và `VITE_API_BASE_URL` dùng **chung một build arg**, không đặt riêng.
+- **Thử đột biến:** frontend 270 đột biến, 269 đỏ, 1 sống là tương đương (M22b); cùng các đợt .NET đã ghi ở các mục trên (231, 225 đỏ, 6 tương đương) tổng **501 đột biến, 494 đỏ, 7 sống đều tương đương**.
+- **Đã chạy end-to-end** (Bước 3a–3c, 2026-11-09, Edge và Chrome, stack thật): 25/25 route khớp fixture, 0 lệch khóa; B1–B15 đạt; CSP 0 vi phạm trên 9 màn hình; đăng ký → cảnh báo thật → huy hiệu hai tab (54–60 s, một tab thăm dò) → mail; hộp thư so từng dòng với DB 29/29; IDOR 404 giống id không tồn tại; rò rỉ log 0 có đối chứng; dọn về đúng baseline. Trình duyệt headless; kịch bản ẩn danh và hiệu năng (`c06`) chỉ chạy trên Edge.
 
 ## Giới hạn đã biết
 
@@ -815,13 +859,20 @@ MassTransit, sweeper và bootstrap giữ nguyên thứ tự, Kestrel start sau c
 - **Không có mail "đã hết cảnh báo"** (không có `AlertResolved`).
 - **Notification API — `token_version`:** token đã thu hồi đọc / đánh dấu đã đọc được thông báo của chính chủ tới khi hết hạn, ≤ 15′30″ (đo được 931,6 s sau `iat`). Mọi việc khác của tài khoản vẫn do Identity kiểm.
 - **Notification API — thời gian 404:** không phát hiện chênh lệch giữa id lạ và id của người khác ở quy mô đã đo (localhost, bảng 183 dòng), nhưng điều đó **không** chứng minh là không phân biệt được; bảo vệ thật là thân 404 giống hệt.
-- **Notification API — N4:** khoảng 51 ms khi client ghi header và body thành hai lần TCP, khoảng 7 ms khi một lần (gọi thẳng 5003 cũng vậy). Chưa xác định nguyên nhân; cần kiểm bằng trình duyệt thật.
+- ~~**Notification API — N4**~~ **đã bác bỏ trên trình duyệt thật** (2026-11-09): khoảng 51 ms chỉ do cách client kiểm thử ghi header và body thành hai lần TCP; Edge và Chrome chênh trung vị POST so với GET 0,35 ms (n = 150 / nhóm, ngưỡng đặt trước < 10 ms là bác bỏ).
 - **Notification API — khác:** không có push (Vue phải thăm dò); con trỏ không ký (chỉ mang vị trí); `/health` không phản ánh bus / DB; HS256 khóa chung (như Gateway).
 - **Bảng `notifications` tăng khoảng 4,3 GB / năm ở quy mô giả định** (đo được 1,3 KB / dòng kể cả index, 9 000 dòng / ngày). Retention (đã đọc > 90 ngày, tất cả > 180 ngày, xóa theo lô): **TODO Phase 3**, mới thiết kế.
+- **Frontend — XSS đọc được token** trong `localStorage` (đã chấp nhận, CSP là lớp giảm thiểu).
+- **Frontend — không có push:** độ trễ hiển thị thông báo tới khoảng 60 s, cộng chu kỳ Ingestion.
+- **Frontend — token đã thu hồi** còn đọc được thông báo của chính chủ ≤ 15′30″ (mục Notification API); mất phản hồi của `/auth/refresh` buộc đăng nhập lại (server đã xoay token, lần sau bị coi là dùng lại).
+- **Frontend — chưa có trong giao diện vì backend chưa có API:** `activeAlerts` luôn `null`, cảnh báo đang hoạt động, nhật ký cảnh báo, bảng nguồn dữ liệu.
+- **Frontend — chưa kiểm:** ngắt đoạn biểu đồ trên dữ liệu thật (mới kiểm bằng phản hồi history giả lập, dữ liệu dev chỉ nằm trong một giờ); Firefox, Safari; tab bị ẩn thật (e2e mô phỏng `visibilitychange`); trình duyệt có giao diện.
+- **Frontend — hai khoảng hở nhỏ của hộp thư:** thông báo đến đúng giữa hai lần đọc DB của hai yêu cầu song song (được đếm, chưa vào danh sách) thì không có nút Refresh, huy hiệu vẫn đúng; bấm "Load more" trong lúc danh sách đang tải lại làm hủy lần tải đó (chưa sửa, `docs/frontend-design.md` §17.7).
+- **Frontend chưa vào CI** (`.github/workflows/ci.yml` chỉ có .NET); e2e chạy tay.
 
 ## Lưu ý khi build Docker
 
-Repo có `.dockerignore` loại `**/bin/` và `**/obj/`. **Đừng xóa nó.** Các Dockerfile dùng
+Repo có `.dockerignore` loại `**/bin/` và `**/obj/`. **Đừng xóa nó.** Các Dockerfile .NET dùng
 `COPY src/... src/...` rồi `dotnet publish --no-restore`; nếu `obj/` của host bị copy vào
 container thì `project.assets.json` (đường dẫn Windows) ghi đè bản restore trong container và
 build chết với `NETSDK1064: Package ... was not found`.
@@ -846,4 +897,5 @@ build chết với `NETSDK1064: Package ... was not found`.
   Contracts) mail hết cảnh báo, liên kết hủy đăng ký trong mail.
 - ~~Gateway: JWT validation + rate limit middleware + introspect API key.~~ **đã xong (Phase 1)** — allowlist 25 route, CORS, header, API key
   (Tầng 2). Về sau: RS256, rate limit nhiều instance, TLS + HSTS, ngoại lệ CSP cho Swagger.
-- **Còn lại:** Frontend Vue 3 + Vite; retention `notifications`; `AlertResolved` (tùy chọn); xác minh email trước khi dùng SMTP thật; liên kết hủy đăng ký trong mail; CI (service `postgres` / `rabbitmq`); EF Core migrations.
+- ~~Frontend Vue 3 + Vite.~~ **đã xong (Phase 2)**, mục Frontend.
+- **Còn lại:** kiểm toàn hệ thống (mọi container chạy cùng lúc); retention `notifications` và `readings`; EF Core migrations; CI/CD (service `postgres` / `rabbitmq`, thêm frontend); README + sơ đồ kiến trúc; Swagger / OpenAPI; xuất CSV; demo script; xác minh email trước khi dùng SMTP thật; liên kết hủy đăng ký trong mail; health Degraded khi backlog; `AlertResolved` / `activeAlerts` (tùy chọn).
