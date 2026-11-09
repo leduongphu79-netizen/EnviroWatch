@@ -1,4 +1,4 @@
-// Tien ich chung cho e2e. Chua chay lan nao (xem README.md).
+// Tien ich chung cho e2e (xem README.md).
 import { expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 
@@ -90,6 +90,15 @@ export async function subscribe(request: APIRequestContext, accessToken: string,
 /** Phat mot canh bao qua RabbitMQ bang cong cu cua repo. `timestamp` khac nhau de khong bi chong trung. */
 export function publishAlert(slug: string, timestampIso: string, value = 162): void {
   execFileSync('node', ['../tools/publish-event.mjs', 'alert', '--region', slug, '--rule', 'aqi-unhealthy', '--value', String(value), '--threshold', '151', '--timestamp', timestampIso], { cwd: '.', stdio: 'pipe' });
+}
+
+/** Cap / thu hoi quyen admin bang CLI cua Identity; chi dung cho tai khoan @test.invalid vua tao. */
+export function grantAdmin(email: string): void {
+  execFileSync('docker', ['compose', 'run', '--rm', '--no-deps', 'identity-api', '--grant-admin', email], { cwd: '..', stdio: 'pipe' });
+}
+
+export function revokeAdmin(email: string): void {
+  execFileSync('docker', ['compose', 'run', '--rm', '--no-deps', 'identity-api', '--revoke-admin', email], { cwd: '..', stdio: 'pipe' });
 }
 
 /** Mo phong tab an: Playwright khong co cach an tab that khi chay nhieu trang. */

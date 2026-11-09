@@ -4,7 +4,7 @@
 import { expect, test } from '@playwright/test';
 import { countRequests, newSignedInUser, readSession, setTokenLifetime } from './support';
 
-test('three tabs refresh together with exactly one request', async ({ context, request }) => {
+test('three tabs refresh together with exactly one request', async ({ context, request }, testInfo) => {
   const first = await context.newPage();
   await newSignedInUser(first, request, 'b4');
   const pages = [first, await context.newPage(), await context.newPage()];
@@ -15,8 +15,9 @@ test('three tabs refresh together with exactly one request', async ({ context, r
   await setTokenLifetime(first, 30);
 
   await Promise.all(pages.map(page => page.reload()));
-  await expect.poll(refreshes, { timeout: 20_000 }).toBe(1);
+  await expect.poll(refreshes, { timeout: 20_000 }).toBeGreaterThan(0);
   await first.waitForTimeout(3_000);
+  await testInfo.attach('refreshes', { contentType: 'application/json', body: JSON.stringify({ refreshes: refreshes() }) });
 
   expect(refreshes()).toBe(1);
   for (const page of pages) {

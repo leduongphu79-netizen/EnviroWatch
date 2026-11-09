@@ -1,6 +1,6 @@
 # E2E trình duyệt thật (B1–B15, `docs/frontend-design.md` §8.3)
 
-**Chưa chạy lần nào.** Các spec được viết ở Bước 2b-2 và chạy ở Bước 3b; khi chạy thật có thể phải chỉnh.
+Đã chạy thật ở Bước 3b trên Edge và Chrome, kết quả ở `docs/frontend-design.md` §16. `b12-csp` hiện **đỏ có chủ đích** (Leaflet vi phạm `img-src`, chờ quyết định).
 
 ## Điều kiện
 

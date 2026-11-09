@@ -7,7 +7,7 @@ import { countRequests, newSignedInUser, setHidden } from './support';
 
 const isCount = (url: string) => url.endsWith('/api/notifications/unread-count');
 
-test('only one of three tabs polls, and hidden tabs stop', async ({ context, request }) => {
+test('only one of three tabs polls, and hidden tabs stop', async ({ context, request }, testInfo) => {
   test.setTimeout(420_000);
   const first = await context.newPage();
   await newSignedInUser(first, request, 'b11');
@@ -16,6 +16,7 @@ test('only one of three tabs polls, and hidden tabs stop', async ({ context, req
 
   const polls = countRequests(context, url => isCount(url));
   await first.waitForTimeout(130_000);
+  const visible = polls();
   expect(polls()).toBeLessThanOrEqual(3);
   expect(polls()).toBeGreaterThanOrEqual(2);
 
@@ -29,4 +30,5 @@ test('only one of three tabs polls, and hidden tabs stop', async ({ context, req
 
   await setHidden(pages[1]!, false);
   await expect.poll(polls, { timeout: 70_000 }).toBeGreaterThan(atHide);
+  await testInfo.attach('polls', { contentType: 'application/json', body: JSON.stringify({ visible130s: visible, atHide, afterShow: polls() }) });
 });

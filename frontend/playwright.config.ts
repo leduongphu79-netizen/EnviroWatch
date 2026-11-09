@@ -15,6 +15,6 @@ export default defineConfig({
     channel: process.env['E2E_CHANNEL'] ?? 'msedge',
     trace: 'off',
     video: 'off',
-    screenshot: 'off',
+    screenshot: 'only-on-failure',
   },
 });
