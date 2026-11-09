@@ -68,8 +68,42 @@ describe('Dockerfile', () => {
 describe('nginx security headers', () => {
   it('sets exactly the CSP of the design', () => {
     expect(directive('Content-Security-Policy')).toBe(
-      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org; connect-src __API_ORIGIN__; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; connect-src __API_ORIGIN__; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     );
+  });
+
+  function cspSources(): Map<string, string[]> {
+    return new Map(
+      directive('Content-Security-Policy')
+        .split(';')
+        .map(part => part.trim().split(/\s+/))
+        .map(([name, ...sources]) => [name!, sources] as const),
+    );
+  }
+
+  it('allows data: images and OSM tiles, and no broad image source', () => {
+    const sources = cspSources().get('img-src')!;
+
+    expect(sources).toEqual(["'self'", 'data:', 'https://tile.openstreetmap.org']);
+    expect(sources).not.toContain('https:');
+    expect(sources).not.toContain('http:');
+    expect(sources).not.toContain('*');
+  });
+
+  it('allows data: only in img-src, and leaves every other directive as designed', () => {
+    const others = new Map([...cspSources()].filter(([name]) => name !== 'img-src'));
+
+    expect(Object.fromEntries(others)).toEqual({
+      'default-src': ["'none'"],
+      'script-src': ["'self'"],
+      'style-src': ["'self'"],
+      'connect-src': ['__API_ORIGIN__'],
+      'font-src': ["'self'"],
+      'manifest-src': ["'self'"],
+      'base-uri': ["'none'"],
+      'form-action': ["'none'"],
+      'frame-ancestors': ["'none'"],
+    });
   });
 
   it('has no unsafe source', () => {

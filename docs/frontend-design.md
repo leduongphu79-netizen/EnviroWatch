@@ -456,15 +456,17 @@ Tác dụng phụ cần biết: tab hiện đang thăm dò sẽ làm mới token
 
 ```
 default-src 'none'; script-src 'self'; style-src 'self';
-img-src 'self' https://tile.openstreetmap.org;
+img-src 'self' data: https://tile.openstreetmap.org;
 connect-src <API_ORIGIN>; font-src 'self'; manifest-src 'self';
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 ```
 
+**`data:` trong `img-src` (quyết định sau B12, §16.4):** Leaflet 1.9.4 gán GIF `data:` vào `src` khi hủy hoặc gỡ tile. `data:` trong `img-src` không cho chạy script và không có đường ra mạng: việc gửi dữ liệu ra ngoài vẫn bị `connect-src` chặn, nên điều kiện Q9 (CSP vẫn chặn XSS đọc token) còn nguyên. Phương án lớp con `TileLayer` bị bỏ vì dựa vào hai hàm nội bộ của Leaflet và hành vi hủy request chưa đo. Không được thêm `https:`, `*` hay nguồn khác; chỉ thị khác giữ nguyên (`deployConfig.test.ts` đỏ nếu lệch).
+
 | Điểm cần giữ để CSP chạy | Lý do |
 |---|---|
 | Không dùng `style="..."` tĩnh trong template và chuỗi HTML | Bị `style-src 'self'` chặn; Vue còn gom cây tĩnh lớn bằng `innerHTML` nên `style` tĩnh sẽ hỏng âm thầm. `:style` động dùng CSSOM nên không sao |
-| `assetsInlineLimit: 0` | Không phát sinh `data:` cho ảnh |
+| `assetsInlineLimit: 0` | Bundle không tự phát sinh `data:` cho ảnh; `data:` trong `img-src` chỉ dành cho Leaflet |
 | `form-action 'none'` | Form chỉ xử lý bằng JS; JS lỗi thì mật khẩu không bị gửi đi theo query |
 
 Vite dev không đặt CSP, nên CSP **chỉ kiểm được ở container** (Bước 3a). Leaflet và uPlot chạy dưới CSP này **[chưa kiểm]**.
