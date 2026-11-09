@@ -78,7 +78,7 @@ test('c: 28 regions and 13 metrics agree across API, both databases and the page
   await expect.soft(page.locator('.marker-aqi'), 'c3 markers').toHaveCount(28, { timeout: 30_000 });
   await expect.soft(page.getByRole('table').getByRole('link'), 'c3 links').toHaveCount(28);
 
-  const roundingDiffs: string[] = [];
+  let checkedCells = 0;
   for (const row of rows) {
     const response = page.waitForResponse(r => r.url().endsWith(`/regions/${row.slug}/current`));
     await page.goto(`/regions/${row.slug}`);
@@ -90,16 +90,13 @@ test('c: 28 regions and 13 metrics agree across API, both databases and the page
     for (const m of metrics) {
       const expected = `${m.display}${m.unit}`.replace(/\s+/g, '');
       expect.soft(shown.some(([, text]) => text === expected), `c4 ${row.slug} ${m.metric} shows ${expected}`).toBe(true);
-      // Tieu chi §3c la so chu so le. Chieu lam tron o diem giua (.NET "F1" khac toFixed cua JS) ghi rieng vao ket qua, xem plan §5.12.
-      const places = decimals.get(m.metric) ?? 0;
-      expect.soft(m.display, `c4 ${row.slug} ${m.metric} decimals`).toMatch(places === 0 ? /^-?\d+$/ : new RegExp(`^-?\\d+\\.\\d{${places}}$`));
-      if (m.display !== m.value!.toFixed(places)) {
-        roundingDiffs.push(`${row.slug}/${m.metric}: value=${m.value} display=${m.display} toFixed=${m.value!.toFixed(places)}`);
-      }
+      // Khop tuyet doi voi toFixed cua JS (plan §5.13: assertion nay tung bi noi sau khi thay loi, nay da khoi phuc).
+      expect.soft(m.display, `c4 ${row.slug} ${m.metric} display equals toFixed`).toBe(m.value!.toFixed(decimals.get(m.metric) ?? 0));
+      checkedCells++;
     }
   }
 
-  await testInfo.attach('roundingDiffs', { contentType: 'application/json', body: JSON.stringify(roundingDiffs) });
+  await testInfo.attach('c4', { contentType: 'application/json', body: JSON.stringify({ checkedCells }) });
 
   const history = (await (await request.get(`${GATEWAY}/api/environmental/regions/hanoi/history?metric=aqi&hours=1`)).json()) as { points: Array<{ count: number }> };
   expect.soft(history.points.reduce((sum, p) => sum + p.count, 0), 'c5 samples from at least two cycles').toBeGreaterThanOrEqual(2);

@@ -84,12 +84,18 @@ export interface ContainerState {
   exitCode: number;
   startedAt: string;
   oom: boolean;
+  restarts: number;
 }
 
 export async function containerState(service: string): Promise<ContainerState> {
-  const { stdout } = await run('docker', ['inspect', '--format', '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.ExitCode}}|{{.State.StartedAt}}|{{.State.OOMKilled}}', `envirowatch-st-${service}`]);
-  const [status, health, exitCode, startedAt, oom] = stdout.trim().split('|');
-  return { status: status!, health: health!, exitCode: Number(exitCode), startedAt: startedAt!, oom: oom === 'true' };
+  const { stdout } = await run('docker', ['inspect', '--format', '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.ExitCode}}|{{.State.StartedAt}}|{{.State.OOMKilled}}|{{.RestartCount}}', `envirowatch-st-${service}`]);
+  const [status, health, exitCode, startedAt, oom, restarts] = stdout.trim().split('|');
+  return { status: status!, health: health!, exitCode: Number(exitCode), startedAt: startedAt!, oom: oom === 'true', restarts: Number(restarts) };
+}
+
+/** `docker stop` that (khong qua compose); nhieu ten thi Docker dung song song. Chi nhan service cua project kiem toan. */
+export async function dockerStop(services: string[]): Promise<void> {
+  await run('docker', ['stop', ...services.map(service => `envirowatch-st-${service}`)]);
 }
 
 export const ALL_SERVICES = ['postgres', 'rabbitmq', 'mailhog', 'identity-api', 'environmental-api', 'ingestion-worker', 'alert-worker', 'notification-worker', 'gateway', 'frontend'];
