@@ -22,6 +22,10 @@ const routes: RouteRecordRaw[] = [
   { path: '/login', name: 'login', component: page('Login'), meta: { title: 'Sign in' } },
   { path: '/register', name: 'register', component: page('Register'), meta: { title: 'Register' } },
   { path: '/session-ended', name: 'session-ended', component: SessionEndedView, meta: { title: 'Session ended' } },
+  { path: '/subscriptions', name: 'subscriptions', component: page('Subscriptions'), meta: { title: 'Subscriptions' } },
+  { path: '/notifications', name: 'notifications', component: page('Notifications'), meta: { title: 'Notifications' } },
+  { path: '/account', name: 'account', component: page('Account'), meta: { title: 'Account' } },
+  { path: '/admin/users', name: 'admin-users', component: page('Admin'), meta: { title: 'Admin' } },
 ];
 
 async function mountApp(reload = vi.fn()) {

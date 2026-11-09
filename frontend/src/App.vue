@@ -27,6 +27,7 @@ async function signOut(): Promise<void> {
     <nav aria-label="Main">
       <RouterLink :to="{ name: 'map' }">Map</RouterLink>
       <template v-if="session">
+        <RouterLink :to="{ name: 'subscriptions' }">Subscriptions</RouterLink>
         <span class="who">{{ session.user.displayName }}</span>
         <button type="button" class="link-button" @click="signOut">Sign out</button>
       </template>
