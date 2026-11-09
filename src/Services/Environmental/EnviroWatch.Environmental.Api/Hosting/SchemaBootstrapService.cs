@@ -11,6 +11,7 @@ public sealed class SchemaBootstrapService : IHostedService
 {
     private readonly IServiceScopeFactory _scopes;
     private readonly ILogger<SchemaBootstrapService> _log;
+    private bool _completed;
 
     public SchemaBootstrapService(IServiceScopeFactory scopes, ILogger<SchemaBootstrapService> log)
     {
@@ -20,10 +21,17 @@ public sealed class SchemaBootstrapService : IHostedService
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        // Program đã gọi trước khi host start để lỗi thoát sạch; host gọi lại thì không làm gì.
+        if (_completed)
+        {
+            return;
+        }
+
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<EnvironmentalDbContext>();
         await EnvironmentalDbBootstrapper.EnsureSchemaAsync(db, cancellationToken);
         _log.LogInformation("environmental_db schema ready (readings)");
+        _completed = true;
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

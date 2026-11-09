@@ -1,4 +1,5 @@
 using EnviroWatch.Common.Health;
+using EnviroWatch.Common.Hosting;
 using EnviroWatch.Common.Logging;
 using EnviroWatch.Common.Middleware;
 using EnviroWatch.Environmental.Api;
@@ -66,6 +67,14 @@ app.MapGet("/", () => Results.Ok(new { service = "environmental", status = "aliv
 // Phase 2 bật JWT bằng một dòng ở đây: .RequireAuthorization(EnvironmentalPolicies.Read) (design §7).
 // /health nằm ngoài group nên vẫn ẩn danh.
 app.MapGroup("/api/v1").MapEnvironmentalEndpoints();
+
+// Chạy TRƯỚC khi host start: ném từ hosted service thì Host tự ghi thêm ERR kèm stack trace và tiến trình chết mã 139. Test đã gỡ hosted service thì bỏ qua.
+if (app.Services.GetServices<IHostedService>().OfType<SchemaBootstrapService>().FirstOrDefault() is { } schema
+    && !await DatabaseBootstrap.TryRunAsync(schema.StartAsync, connectionString, app.Logger))
+{
+    Environment.ExitCode = 1;
+    return;
+}
 
 app.Run();
 

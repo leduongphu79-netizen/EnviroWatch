@@ -1,4 +1,5 @@
 using EnviroWatch.Common.Health;
+using EnviroWatch.Common.Hosting;
 using EnviroWatch.Common.Logging;
 using EnviroWatch.Common.Middleware;
 using EnviroWatch.Notification.Worker;
@@ -126,19 +127,31 @@ using (var scope = app.Services.CreateScope())
     var options = services.GetRequiredService<IOptions<NotificationOptions>>().Value;
     var smtp = services.GetRequiredService<IOptions<SmtpOptions>>().Value;
 
-    await NotificationDbBootstrapper.EnsureSchemaAsync(services.GetRequiredService<NotificationDbContext>());
+    // Cả tạo bảng lẫn seed đều chạm DB. Lỗi thành một dòng Critical, thoát mã 1 (cùng cách với lỗi cấu hình ở trên).
+    var ready = await DatabaseBootstrap.TryRunAsync(
+        async ct =>
+        {
+            await NotificationDbBootstrapper.EnsureSchemaAsync(services.GetRequiredService<NotificationDbContext>(), ct);
 
-    if (options.Seed.Enabled)
+            if (options.Seed.Enabled)
+            {
+                var changed = await services.GetRequiredService<SubscriptionSeeder>()
+                    .SeedAsync(options.Seed.Subscriptions, TimeProvider.System.GetUtcNow(), ct);
+                log.LogInformation(
+                    "Subscription seed: {Count} configured, {Changed} inserted/updated", options.Seed.Subscriptions.Count, changed);
+            }
+            else
+            {
+                var retired = await services.GetRequiredService<SubscriptionSeeder>().RetireAsync(TimeProvider.System.GetUtcNow(), ct);
+                log.LogInformation("Subscription seed disabled: {Retired} seed row(s) turned off", retired);
+            }
+        },
+        connectionString,
+        log);
+    if (!ready)
     {
-        var changed = await services.GetRequiredService<SubscriptionSeeder>()
-            .SeedAsync(options.Seed.Subscriptions, TimeProvider.System.GetUtcNow(), CancellationToken.None);
-        log.LogInformation(
-            "Subscription seed: {Count} configured, {Changed} inserted/updated", options.Seed.Subscriptions.Count, changed);
-    }
-    else
-    {
-        var retired = await services.GetRequiredService<SubscriptionSeeder>().RetireAsync(TimeProvider.System.GetUtcNow(), CancellationToken.None);
-        log.LogInformation("Subscription seed disabled: {Retired} seed row(s) turned off", retired);
+        Environment.ExitCode = 1;
+        return;
     }
 
     // Không log Username/Password SMTP.

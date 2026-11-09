@@ -1,6 +1,7 @@
 using EnviroWatch.Alert.Worker.Data;
 using EnviroWatch.Alert.Worker.Domain;
 using EnviroWatch.Alert.Worker.Messaging;
+using EnviroWatch.Common.Hosting;
 using EnviroWatch.Common.Logging;
 using EnviroWatch.Contracts.Events;
 using MassTransit;
@@ -60,7 +61,12 @@ var host = builder.Build();
 using (var scope = host.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AlertDbContext>();
-    await AlertDbBootstrapper.EnsureSchemaAsync(db);
+    var log = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+    if (!await DatabaseBootstrap.TryRunAsync(ct => AlertDbBootstrapper.EnsureSchemaAsync(db, ct), connectionString, log))
+    {
+        Environment.ExitCode = 1;
+        return;
+    }
 }
 
 await host.RunAsync();

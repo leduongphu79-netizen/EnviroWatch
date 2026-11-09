@@ -1,5 +1,6 @@
 using System.Threading.RateLimiting;
 using EnviroWatch.Common.Health;
+using EnviroWatch.Common.Hosting;
 using EnviroWatch.Common.Logging;
 using EnviroWatch.Common.Middleware;
 using EnviroWatch.Identity.Api;
@@ -169,6 +170,14 @@ var internalApi = app.Services.GetRequiredService<IOptions<InternalApiOptions>>(
 if (internalApi.Enabled)
 {
     app.MapInternalEndpoints(internalApi);
+}
+
+// Chạy TRƯỚC khi host start: ném từ hosted service thì Host tự ghi thêm ERR kèm stack trace và tiến trình chết mã 139. Test đã gỡ hosted service thì bỏ qua.
+if (app.Services.GetServices<IHostedService>().OfType<SchemaBootstrapService>().FirstOrDefault() is { } schema
+    && !await DatabaseBootstrap.TryRunAsync(schema.StartAsync, connectionString, app.Logger))
+{
+    Environment.ExitCode = 1;
+    return;
 }
 
 app.Run();
