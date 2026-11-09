@@ -17,6 +17,7 @@ const router = useRouter();
 const state = router.options.history.state;
 const email = ref(typeof state['email'] === 'string' ? state['email'] : '');
 const justRegistered = state['registered'] === true;
+const passwordChanged = state['passwordChanged'] === true;
 const password = ref('');
 const errors = reactive<{ email?: string | undefined; password?: string | undefined }>({});
 const formError = ref<ApiError | null>(null);
@@ -70,6 +71,7 @@ async function submit(): Promise<void> {
   <div class="auth-page">
     <h1>Sign in</h1>
     <p v-if="justRegistered" class="success" role="status">Account created. Sign in to continue.</p>
+    <p v-if="passwordChanged" class="success" role="status">Password changed. Sign in with your new password.</p>
     <RetryNotice v-if="retry && blocked" :message="retry.message" :initial-seconds="retry.seconds" :remaining="remaining" />
     <ProblemMessage v-if="formError" :error="formError" />
     <form novalidate @submit.prevent="submit">

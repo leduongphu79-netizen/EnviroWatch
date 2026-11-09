@@ -30,6 +30,8 @@ async function signOut(): Promise<void> {
       <template v-if="session">
         <RouterLink :to="{ name: 'subscriptions' }">Subscriptions</RouterLink>
         <UnreadBadge />
+        <RouterLink :to="{ name: 'account' }">Account</RouterLink>
+        <RouterLink v-if="session.user.role === 'admin'" :to="{ name: 'admin-users' }">Admin</RouterLink>
         <span class="who">{{ session.user.displayName }}</span>
         <button type="button" class="link-button" @click="signOut">Sign out</button>
       </template>

@@ -360,6 +360,46 @@ describe('RefreshCoordinator.logout', () => {
     expect(world.identity.isAccessValid(signedIn.accessToken)).toBe(false);
   });
 
+  it('removes ew.session before the logout request leaves', async () => {
+    const world = new World();
+    const a = world.openTab();
+    world.signIn(a);
+    let storedDuringCall: boolean | undefined;
+    const c = new RefreshCoordinator({
+      store: a.store,
+      locks: a.locks,
+      clock: world.clock,
+      transport: (path, init) => {
+        storedDuringCall = world.storage.data.has(SESSION_KEY);
+        return world.identity.transport(path, init);
+      },
+    });
+
+    await c.logout();
+
+    expect(storedDuringCall).toBe(false);
+  });
+
+  it('logs out while holding the shared lock', async () => {
+    const world = new World();
+    const a = world.openTab();
+    world.signIn(a);
+    let heldDuringCall = false;
+    const c = new RefreshCoordinator({
+      store: a.store,
+      locks: a.locks,
+      clock: world.clock,
+      transport: (path, init) => {
+        heldDuringCall = world.lockManager.isHeld('ew-refresh');
+        return world.identity.transport(path, init);
+      },
+    });
+
+    await c.logout();
+
+    expect(heldDuringCall).toBe(true);
+  });
+
   it('still signs out locally when the server cannot be reached', async () => {
     const world = new World();
     const a = world.openTab();
