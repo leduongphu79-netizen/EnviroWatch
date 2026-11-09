@@ -15,7 +15,7 @@ export default defineConfig({
     strictPort: true,
   },
   build: {
-    // CSP img-src khong co data:.
+    // Khong nhung anh vao bundle: CSP img-src chi mo data: cho Leaflet (frontend-design §6.1).
     assetsInlineLimit: 0,
     sourcemap: false,
   },
