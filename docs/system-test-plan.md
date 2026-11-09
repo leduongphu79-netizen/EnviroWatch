@@ -1,6 +1,6 @@
 # Kiểm toàn hệ thống — Kế hoạch (Bước 0 + Bước 1)
 
-> **Trạng thái:** kế hoạch đã duyệt (§4.4). Đã xong Bước 2, 3a (§5), 3b (§5.12). 3c dừng ở d3 vì 1 tiêu chí trượt (§5.14); 3d chưa chạy.
+> **Trạng thái:** đã hoàn tất. Bước 2, 3a (§5), 3b (§5.12), 3c (§5.14, §5.15), 3d (§5.16), mọi tiêu chí đạt.
 > Ngày lập: 2026-11-09. Nguồn: `docker-compose.yml`, tên biến trong `.env.example`, `CLAUDE.md`, `docs/ingestion-service-design.md`,
 > `docs/alert-service-design.md`, `docs/frontend-design.md` §17, đọc mã nguồn và metadata image (`docker image inspect`, `docker system df`).
 
@@ -554,6 +554,57 @@ Trần 20 lần restart: **[chưa kiểm hành vi tới trần]**, chỉ xác nh
 
 **Đã dừng, chưa làm:** d3 trên Chrome, toàn bộ 3d (e, f, xóa volume và image), cập nhật `CLAUDE.md`.
 
+*Lần chạy lại d3 sau khi sửa frontend, và 3d: xem §5.15, §5.16.*
+
 **Làm rõ tiêu chí d3.4 (chủ dự án, 2026-11-09):** "trang trở lại bình thường" bao gồm **thông báo lỗi kết nối biến mất khi tải lại thành công**. Assertion trong `s06` giữ nguyên; lỗi được sửa ở frontend.
 
-**Phụ:** rò rỉ log mọi mẫu 0, đối chứng dương đúng (gồm token WAQI). R6 đỉnh 21,7 % (117 mẫu từ đầu lượt), 0 `OOMKilled`. `wsl-crashes` 2 file, 302,9 MB, không đổi. Dừng đúng thứ tự, `down` không `-v`; `diff` baseline **rỗng**; `FinishedAt` chính chỉ đổi ở bước baseline. Ổ C 6,937 GB đầu, 6,935 GB cuối. Còn lại: `envirowatch-st_postgres-data`, volume ẩn danh `b1e052f6…`, 5 image `envirowatch-st-*`.
+**Phụ:** rò rỉ log mọi mẫu 0, đối chứng dương đúng (gồm token WAQI). R6 đỉnh 21,7 % (117 mẫu từ đầu lượt), 0 `OOMKilled`. `wsl-crashes` 2 file, 302,9 MB, không đổi. Dừng đúng thứ tự, `down` không `-v`; `diff` baseline **rỗng**; `FinishedAt` chính chỉ đổi ở bước baseline. Ổ C 6,937 GB đầu, 6,935 GB cuối. Còn lại: `envirowatch-st_postgres-data`, volume ẩn danh `b1e052f6…`, 5 image `envirowatch-st-*` (đã xóa ở §5.16).
+
+### 5.15 Kết quả 3c hoàn tất: d3 sau khi sửa frontend (2026-11-09): đạt
+
+Sửa frontend ở `docs/frontend-design.md` §17.12 (`30b9a7c`, `8d67ae8`): lỗi gắn với nguồn, chỉ lần tải cùng nguồn thành công mới xóa. Frontend 822 test xanh, đột biến 17/18 đỏ, 1 tương đương. Image `envirowatch-st-frontend` build riêng; tag `envirowatch-frontend:latest` của project chính không đổi (kiểm bằng Id).
+
+| Tiêu chí | Edge | Chrome |
+|---|---|---|
+| d3.1 báo đúng lỗi mạng | Đạt | Đạt |
+| d3.2 không đăng xuất, `ew.session` giữ nguyên qua 75 s | Đạt | Đạt |
+| d3.3 huy hiệu giữ 2 | Đạt | Đạt |
+| d3.4 tải lại được, **thông báo lỗi biến mất**, thăm dò chạy lại | Đạt | Đạt |
+| `POST /auth/refresh` thừa | 0 | 0 |
+| Thông báo / mail của tài khoản trong lượt (kỳ vọng 2 / 2) | 2 / 2 | 2 / 2 |
+
+**Điểm trái dự đoán:** tài khoản của lượt Edge cuối cùng có 4 thông báo, 2 mail `sent` và 2 `suppressed`: lượt Chrome kích hoạt lại đợt cảnh báo Nha Trang sau khi đã resolve, nên người đăng ký cũ nhận thông báo in-app của đợt mới và mail bị cooldown 60 phút chặn. Đúng thiết kế, không trùng.
+
+Rò rỉ log mọi mẫu 0, đối chứng dương đúng. `wsl-crashes` không đổi.
+
+### 5.16 Kết quả 3d (2026-11-09): đạt
+
+**e. Dừng sạch** (`s07`, Edge, chờ `/health` 200 trước từng service):
+
+| Mã | Tiêu chí | Kết quả |
+|---|---|---|
+| e1 | Mọi service ứng dụng mã 0, ≤ 10 s, 0 lần 137 | Đạt; lâu nhất `rabbitmq` 2,0 s |
+| e2 | `mailhog` báo riêng | `Exited (2)` như đã biết |
+| e3 | Bật lại đúng thứ tự, dữ liệu và queue giữ nguyên, không mail mới | Đạt: `readings` 2548, `alert_events` 11, `notifications` 6, `deliveries` 6, `published_version` tổng 4, queue 0, `_error` 0; giống hệt trước khi dừng; 0 mail |
+| Thêm | `docker stop` thủ công không bị `restart: on-failure` bật lại | Đạt: `alert-worker`, `environmental-api` giữ `exited`, mã 0, `StartedAt` không đổi sau 20 s |
+| e4 | Đối chứng (chỉ báo): dừng đồng loạt bằng `docker stop` | **4 service mã 137** (`environmental-api`, `ingestion-worker`, `alert-worker`, `notification-worker`), xác nhận bài học cũ |
+
+Thứ tự khuyến nghị: `frontend` → `gateway` → `ingestion-worker` → `alert-worker` → `environmental-api` → `identity-api` → `notification-worker` → `mailhog` → `rabbitmq` → `postgres`.
+
+**f. Live** (có mạng; `INGESTION_INITIAL_DELAY` 30 s, `PollInterval` 15 phút):
+
+- `--smoke hanoi`: mã 0, Open-Meteo 12/12, WAQI 1/1, trạm cách 3,8 km. WAQI: **set** (kiểm trong container).
+
+| Mã | Tiêu chí | Kết quả |
+|---|---|---|
+| f1 | 364 published; nguồn đúng danh sách; `noise` là `simulated-noise` | Đạt: `open-meteo` 322, `simulated-noise` 28, `waqi` 14; 364 cặp; `noise` 28/28 |
+| f2 | Báo số metric `simulated-fallback` | **0** |
+| f3 | Token WAQI trong log | 0 lần, đối chứng dương đúng |
+
+Log: 14 lần `Adapter waqi failed` (13 trạm xa hơn 50 km, 1 trạm cũ hơn 3 giờ), đúng thiết kế; `aqi` của 14 vùng đó lấy từ Open-Meteo.
+
+**Dọn:** dừng đúng thứ tự, `down` không `-v`. Xóa đúng tên: `envirowatch-st_postgres-data` (90,11 MB), volume ẩn danh `d121b1ff…` (240 kB); `docker rmi` 6 image `envirowatch-st-*`, in dung lượng trước khi xóa. Không prune. `diff` baseline **rỗng**; `FinishedAt` chính không đổi trong đợt kiểm, chỉ `rabbitmq` và `mailhog` đổi ở bước baseline. Trạng thái cuối: chỉ `postgres` + `frontend` chính. Ổ C 6,931 GB đầu, 6,932 GB cuối. R6 đỉnh 19,8 % (73 mẫu), 0 `OOMKilled`.
+
+**File nằm ngoài repo do đợt kiểm tạo ra (chưa xóa):** 2 dump trong `%LOCALAPPDATA%\Temp\wsl-crashes` (303 MB, từ bước điều tra §5.11). Build cache của Docker tăng từ 1,2 GB lên 3,16 GB (không prune).
+
+**[chưa kiểm] còn lại:** hành vi khi tới trần 20 lần restart (đã xác nhận `MaximumRetryCount=20` bằng `docker inspect`); H1 trên đĩa chậm; H3 và R5 (không tạo được tất định); Postgres sập giữa lúc chạy (chỉ có ca chưa sẵn sàng lúc khởi động); nguyên nhân Gateway trả 502 chậm 2,3–4 s khi backend tắt; Live nhiều chu kỳ; SMTP thật, TLS, nhiều instance, triển khai ngoài máy dev; Firefox, Safari.
