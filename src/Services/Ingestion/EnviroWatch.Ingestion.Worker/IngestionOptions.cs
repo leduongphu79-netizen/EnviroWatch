@@ -24,6 +24,12 @@ public sealed class IngestionOptions
     /// <summary>Chu kỳ poll. Phải ≈ ½ <c>Alert:ReadingTtl</c> (30 phút) để luật composite không chập chờn.</summary>
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromMinutes(15);
 
+    /// <summary>
+    /// Chờ trước chu kỳ ĐẦU TIÊN (compose đặt 30 giây, mã mặc định 0). Lý do: RabbitMQ bỏ âm thầm message không có binding,
+    /// nên nếu Ingestion nối bus trước Alert / Environmental thì cả chu kỳ đầu mất ở lần triển khai đầu (docs/system-test-plan.md H2).
+    /// </summary>
+    public TimeSpan InitialDelay { get; set; } = TimeSpan.Zero;
+
     /// <summary>Số region poll song song.</summary>
     public int MaxConcurrency { get; set; } = 4;
 
@@ -85,6 +91,9 @@ public sealed class ScenarioOptions
 /// <summary>Validate lúc khởi động (fail fast) — cấu hình sai thì container chết ngay, không chạy âm thầm.</summary>
 public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOptions>
 {
+    /// <summary>Trần để một giá trị gõ nhầm không làm worker im lặng hàng ngày trời trước chu kỳ đầu.</summary>
+    public static readonly TimeSpan MaxInitialDelay = TimeSpan.FromHours(1);
+
     public ValidateOptionsResult Validate(string? name, IngestionOptions options)
     {
         var errors = Check(options);
@@ -98,6 +107,11 @@ public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOption
         if (o.PollInterval < TimeSpan.FromMinutes(1))
         {
             errors.Add($"Ingestion:PollInterval phải ≥ 00:01:00 (đang là {o.PollInterval}).");
+        }
+
+        if (o.InitialDelay < TimeSpan.Zero || o.InitialDelay > MaxInitialDelay)
+        {
+            errors.Add($"Ingestion:InitialDelay phải trong 00:00:00..{MaxInitialDelay} (đang là {o.InitialDelay}).");
         }
 
         if (o.MaxConcurrency < 1 || o.MaxConcurrency > RegionCatalog.All.Count)

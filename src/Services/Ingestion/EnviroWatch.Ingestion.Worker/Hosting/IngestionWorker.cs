@@ -5,7 +5,7 @@ using Microsoft.Extensions.Options;
 namespace EnviroWatch.Ingestion.Worker.Hosting;
 
 /// <summary>
-/// Chạy một chu kỳ ngay khi khởi động, sau đó mỗi <c>Ingestion:PollInterval</c>. Lỗi của một chu kỳ được
+/// Chạy một chu kỳ sau <c>Ingestion:InitialDelay</c> (mặc định ngay lập tức), sau đó mỗi <c>Ingestion:PollInterval</c>. Lỗi của một chu kỳ được
 /// log và worker vẫn sống tới tick sau; chỉ thoát khi host dừng.
 /// </summary>
 public sealed class IngestionWorker : BackgroundService
@@ -44,6 +44,21 @@ public sealed class IngestionWorker : BackgroundService
             _logger.LogWarning(
                 "PollInterval {PollInterval} < 10 min in Live mode: 28 regions x 2 Open-Meteo calls may exceed the free quota (10,000 requests/day)",
                 _options.PollInterval);
+        }
+
+        // Chờ TRƯỚC khi tạo timer: chu kỳ thứ hai vẫn cách chu kỳ đầu đúng PollInterval.
+        if (_options.InitialDelay > TimeSpan.Zero)
+        {
+            _logger.LogInformation("Waiting {InitialDelay} before the first ingestion cycle", _options.InitialDelay);
+            try
+            {
+                await Task.Delay(_options.InitialDelay, _time, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                _logger.LogInformation("Ingestion worker stopped during the initial delay");
+                return;
+            }
         }
 
         using var timer = new PeriodicTimer(_options.PollInterval, _time);
