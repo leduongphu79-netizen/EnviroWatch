@@ -212,7 +212,7 @@ CORS của Gateway chỉ cho đúng một origin `http://localhost:5173`: đổi
    sau mà không đổi code (chỉ đổi connection string).
 2. **Ingestion và Alert không expose HTTP** — chúng chỉ cần kết nối RabbitMQ qua MassTransit.
    Health check được bỏ qua ở lớp HTTP. Mất broker thì MassTransit tự nối lại, container không thoát; lỗi lúc khởi động
-   (ví dụ Postgres chưa sẵn sàng) làm process thoát và `restart: on-failure` bật lại (6 service ứng dụng; không áp cho
+   (ví dụ Postgres chưa sẵn sàng) làm process thoát mã 1 với đúng một dòng FTL (không stack trace, không dump) và `restart: on-failure:20` bật lại (6 service ứng dụng; không áp cho
    `postgres`, `rabbitmq`, `mailhog`, `frontend`). **Ngoại lệ: Notification.Worker** nay là host Web (SDK
    `Microsoft.NET.Sdk.Web`) vì có API đọc thông báo in-app và là chủ duy nhất của `notification_db`;
    tên project giữ nguyên `EnviroWatch.Notification.Worker`, image vẫn `aspnet:10.0` (mục Notification API).
@@ -320,16 +320,16 @@ dotnet build
 dotnet test
 ```
 
-Số test .NET (đếm lại 2026-11-08, tất cả xanh, cộng 16 test Ingestion ngày 2026-11-09 chỉ chạy lại project đó; tổng **1790**), cộng frontend (`npm test`, chạy lại 2026-11-09): **tổng 2589**.
+Số test .NET (đếm lại 2026-11-09, tất cả xanh; tổng **1806**), cộng frontend (`npm test`, chạy lại 2026-11-09): **tổng 2605**.
 
 | Project | Số test | Cần chạy sẵn |
 |---|---|---|
-| `EnviroWatch.Identity.Api.Tests` | 389 | `postgres`, `rabbitmq` |
-| `EnviroWatch.Notification.Worker.Tests` | 474 | `postgres`, `rabbitmq` |
+| `EnviroWatch.Identity.Api.Tests` | 393 | `postgres`, `rabbitmq` |
+| `EnviroWatch.Notification.Worker.Tests` | 478 | `postgres`, `rabbitmq` |
 | `EnviroWatch.Gateway.Tests` | 321 | không |
 | `EnviroWatch.IntegrationTests` | 190 | `postgres` |
-| `EnviroWatch.Environmental.Api.Tests` | 226 | `postgres` |
-| `EnviroWatch.Alert.Worker.Tests` | 68 | `postgres`, `rabbitmq` |
+| `EnviroWatch.Environmental.Api.Tests` | 230 | `postgres` |
+| `EnviroWatch.Alert.Worker.Tests` | 72 | `postgres`, `rabbitmq` |
 | `EnviroWatch.Ingestion.Worker.Tests` | 122 | không |
 | `frontend` (Vitest, không thuộc `dotnet test`) | 799 | không |
 
@@ -340,7 +340,7 @@ Mọi test dùng database / vhost riêng và tự dọn, không chạm dữ li�
 Thiết kế đầy đủ: `docs/alert-service-design.md`. Nguồn tham chiếu logic: `prototype/src/alerts.js`.
 
 - **Project test đúng tên là `EnviroWatch.Alert.Worker.Tests`** (không phải
-  `EnviroWatch.Alert.Tests`). 68 test: 55 unit thuần + 5 qua RabbitMQ thật + 8 trên Postgres thật.
+  `EnviroWatch.Alert.Tests`). 72 test: 55 unit thuần + 5 qua RabbitMQ thật + 8 trên Postgres thật + 4 lỗi bootstrap DB.
 - **Cấu trúc:** `Domain/` là logic thuần (không RabbitMQ, không EF Core) — 11 luật
   (7 đơn + 4 composite), `AlertEvaluator`, `AlertStateTracker`. `Data/` là EF Core,
   `Messaging/` là MassTransit. Guid của luật nằm **một chỗ duy nhất**: `Domain/AlertRuleIds.cs`
@@ -418,7 +418,7 @@ Thiết kế + mọi quyết định đã chốt: `docs/ingestion-service-design
 
 Thiết kế + quyết định đã chốt: `docs/notification-service-design.md` (§13).
 
-- **Project test: `EnviroWatch.Notification.Worker.Tests`** — 474 test (217 đường email + 257 API đọc, xem mục Notification API; SMTP giả `RecordingEmailSender`, MassTransit
+- **Project test: `EnviroWatch.Notification.Worker.Tests`** — 478 test (217 đường email + 257 API đọc + 4 lỗi bootstrap DB, xem mục Notification API; SMTP giả `RecordingEmailSender`, MassTransit
   test harness in-memory, test trên Postgres thật, tiến trình thật cho các ca khởi động). Cần `docker compose up -d postgres rabbitmq` (tiến trình thật dùng vhost riêng `envirowatch-test-<guid>`); database
   riêng `notification_test_<guid>` (DROP khi xong), **không** chạm `notification_db`, vhost `/` hay MailHog.
 - **Cấu trúc:** `Domain/` thuần (`AlertNoticeFactory` whitelist, `AlertKey`, `RecipientSelector`, `NotificationPlanner`,
@@ -462,7 +462,7 @@ Thiết kế + quyết định đã chốt: `docs/notification-service-design.md
 Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-api-design.md` (§13). Nguồn tham chiếu: `prototype/src/metrics.js`,
 `store.js`, `server.js`, `fires.js`, `adapters/simulated.js`.
 
-- **Project test: `EnviroWatch.Environmental.Api.Tests`** — 226 test (unit thuần, MassTransit harness in-memory,
+- **Project test: `EnviroWatch.Environmental.Api.Tests`** — 230 test (unit thuần, MassTransit harness in-memory,
   `WebApplicationFactory` ở môi trường `Production`, 25 test trên Postgres thật kèm `EXPLAIN`). Cần `docker compose up -d postgres`;
   database riêng `environmental_test_<guid>` (có sẵn `"SchemaMarkers"` như Phase 0), DROP khi xong; **không** chạm `environmental_db`
   hay RabbitMQ. `IntegrationTests` có thêm `MetricTableCrossCheckTests` (3 test).
@@ -521,7 +521,7 @@ Thiết kế + quyết định đã chốt + kết quả: `docs/environmental-ap
 
 Thiết kế + quyết định đã chốt + kết quả: `docs/identity-api-design.md` (§18 quyết định, §19 kết quả Bước 2, §20 kết quả Bước 3).
 
-- **Project test: `EnviroWatch.Identity.Api.Tests`** — 389 test (322 Phase 1 + 67 đồng bộ subscription; unit thuần, `WebApplicationFactory` ở môi trường `Production`, BCrypt
+- **Project test: `EnviroWatch.Identity.Api.Tests`** — 393 test (322 Phase 1 + 67 đồng bộ subscription + 4 lỗi bootstrap DB; unit thuần, `WebApplicationFactory` ở môi trường `Production`, BCrypt
   thật, test trong collection Postgres, tiến trình thật `EnviroWatch.Identity.Api.dll` cho CLI và khóa ký xấu, 6 test trên RabbitMQ thật). Cần
   `docker compose up -d postgres rabbitmq`; database riêng `identity_test_<guid>` (có sẵn `"SchemaMarkers"`), DROP khi xong; vhost riêng
   `envirowatch-test-<guid>`; **không** chạm `identity_db` hay vhost `/`. `IntegrationTests` có thêm `IdentityCrossCheckTests` (57 ca: bảng luật ↔ Alert, quy tắc email ↔
@@ -903,4 +903,4 @@ build chết với `NETSDK1064: Package ... was not found`.
 - ~~Gateway: JWT validation + rate limit middleware + introspect API key.~~ **đã xong (Phase 1)** — allowlist 25 route, CORS, header, API key
   (Tầng 2). Về sau: RS256, rate limit nhiều instance, TLS + HSTS, ngoại lệ CSP cho Swagger.
 - ~~Frontend Vue 3 + Vite.~~ **đã xong (Phase 2)**, mục Frontend.
-- **Còn lại:** kiểm toàn hệ thống (mọi container chạy cùng lúc); dọn Phase 3: lỗi khởi động đang thoát mã 139, chưa thành một dòng FTL + mã 1; retention `notifications` và `readings`; EF Core migrations; CI/CD (service `postgres` / `rabbitmq`, thêm frontend); README + sơ đồ kiến trúc; Swagger / OpenAPI; xuất CSV; demo script; xác minh email trước khi dùng SMTP thật; liên kết hủy đăng ký trong mail; health Degraded khi backlog; `AlertResolved` / `activeAlerts` (tùy chọn).
+- **Còn lại:** kiểm toàn hệ thống (mọi container chạy cùng lúc); retention `notifications` và `readings`; EF Core migrations; CI/CD (service `postgres` / `rabbitmq`, thêm frontend); README + sơ đồ kiến trúc; Swagger / OpenAPI; xuất CSV; demo script; xác minh email trước khi dùng SMTP thật; liên kết hủy đăng ký trong mail; health Degraded khi backlog; `AlertResolved` / `activeAlerts` (tùy chọn).
