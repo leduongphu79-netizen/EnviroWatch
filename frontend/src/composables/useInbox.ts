@@ -29,10 +29,16 @@ export function useInbox(onFailure: (error: unknown) => void) {
     const signal = freshSignal();
     loading.value = true;
     try {
-      const page = await notifications.list({ limit: PAGE_SIZE, unreadOnly: unreadOnly.value }, signal);
+      // Song song, va lam moc: neu cho lan tham do dau, thong bao den trong khoang do se nam luon trong moc (frontend-design §17.5).
+      // Khong co so thi van hien danh sach; lan tham do dau se lam moc nhu truoc.
+      const [page, count] = await Promise.all([notifications.list({ limit: PAGE_SIZE, unreadOnly: unreadOnly.value }, signal), notifications.unreadCount(signal).catch(() => null)]);
       if (!signal.aborted) {
         items.value = page.items;
         nextCursor.value = page.nextCursor;
+        if (count !== null) {
+          poller.applyBaseline(count);
+        }
+
         newCount.value = 0;
       }
     } catch (error) {

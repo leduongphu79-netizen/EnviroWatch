@@ -1,7 +1,7 @@
 // So thong bao chua doc cua tab nay. Khong phu thuoc Vue de test nhieu tab.
 import type { UnreadCount } from '../api/types';
 
-export type UnreadSource = 'poll' | 'remote' | 'local';
+export type UnreadSource = 'poll' | 'remote' | 'local' | 'baseline';
 
 export interface UnreadChange {
   state: UnreadCount;

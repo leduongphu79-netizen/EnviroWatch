@@ -28,12 +28,12 @@ export interface TestServices {
   hub: FakeBroadcastHub;
 }
 
-export function makeServices(initial: Handler = () => jsonResponse({})): TestServices {
+export function makeServices(initial: Handler = () => jsonResponse({}), sharedHub?: FakeBroadcastHub): TestServices {
   const world = new World();
   const tab = world.storage.tab();
   const calls: Call[] = [];
   const visibility = new FakeVisibility();
-  const hub = new FakeBroadcastHub();
+  const hub = sharedHub ?? new FakeBroadcastHub();
   let handler = initial;
 
   const transport: Transport = async (path, init) => {

@@ -88,6 +88,12 @@ export class UnreadPoller {
     this.broadcast(this.deps.tracker.current);
   }
 
+  /** So lay cung luc voi danh sach hop thu: lam moc de lan tham do dau con so duoc, va bao cac tab khac. */
+  applyBaseline(count: UnreadCount): void {
+    this.deps.tracker.apply(count, 'baseline');
+    this.broadcast(count);
+  }
+
   /** Doi nguoi dung: nguoi moi khong phai cho chu ky cua nguoi cu. */
   forgetLastPoll(): void {
     this.lastPollHere = Number.NEGATIVE_INFINITY;

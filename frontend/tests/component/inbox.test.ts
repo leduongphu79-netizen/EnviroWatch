@@ -11,8 +11,8 @@ import { createAppRouter } from '../../src/router';
 import NotificationsView from '../../src/views/NotificationsView.vue';
 import notificationsViewSource from '../../src/views/NotificationsView.vue?raw';
 import { notification } from '../fixtures/handoff';
-import { flush } from '../fakes';
-import { jsonResponse, makeServices, type Call, type Handler } from '../helpers/services';
+import { FakeBroadcastHub, flush } from '../fakes';
+import { jsonResponse, makeServices, type Call, type Handler, type TestServices } from '../helpers/services';
 
 const blank = defineComponent({ template: '<div />' });
 const routes: RouteRecordRaw[] = [
@@ -27,6 +27,7 @@ interface Api {
   pages?: (path: string) => NotificationPage;
   read?: (path: string) => Response;
   readAll?: (init: RequestInit) => Response;
+  unread?: () => number;
 }
 
 function api(over: Api = {}): Handler {
@@ -40,7 +41,7 @@ function api(over: Api = {}): Handler {
     }
 
     if (path.includes('/unread-count')) {
-      return jsonResponse({ unread: 0, capped: false });
+      return jsonResponse({ unread: over.unread ? over.unread() : 0, capped: false });
     }
 
     return jsonResponse(over.pages ? over.pages(path) : { items: [item(1)], nextCursor: null });
@@ -252,8 +253,16 @@ describe('marking as read', () => {
   });
 
   it('lowers the count by the number marked and reloads', async () => {
-    const { wrapper, services, calls } = await mountView(api({ readAll: () => jsonResponse({ marked: 2 }) }));
-    services.unread.apply({ unread: 5, capped: false }, 'poll');
+    let onServer = 5;
+    const { wrapper, services, calls } = await mountView(
+      api({
+        unread: () => onServer,
+        readAll: () => {
+          onServer = 3;
+          return jsonResponse({ marked: 2 });
+        },
+      }),
+    );
     await flushPromises();
     const before = lists(calls).length;
 
@@ -280,10 +289,10 @@ describe('marking as read', () => {
 describe('new notifications while the inbox is open', () => {
   const liveRegion = (wrapper: ReturnType<typeof mount>) => wrapper.find('[aria-live="polite"]');
   const refreshButton = (wrapper: ReturnType<typeof mount>) => wrapper.findAll('button').find(b => b.text().includes('Refresh'));
-  const twoPages = api({ pages: path => (path.includes('cursor=') ? { items: [item(2)], nextCursor: null } : { items: [item(1)], nextCursor: 'c' }) });
+  const twoPages = api({ unread: () => 1, pages: path => (path.includes('cursor=') ? { items: [item(2)], nextCursor: null } : { items: [item(1)], nextCursor: 'c' }) });
 
   it('has the live region ready before anything arrives, with no button', async () => {
-    const { wrapper } = await mountView(api());
+    const { wrapper } = await mountView(api({ unread: () => 1 }));
 
     expect(liveRegion(wrapper).exists()).toBe(true);
     expect(refreshButton(wrapper)).toBeUndefined();
@@ -291,7 +300,7 @@ describe('new notifications while the inbox is open', () => {
   });
 
   it('does not reload the list when the count goes up', async () => {
-    const { wrapper, services, calls } = await mountView(api());
+    const { wrapper, services, calls } = await mountView(api({ unread: () => 1 }));
     services.unread.apply({ unread: 1, capped: false }, 'poll');
     await flushPromises();
     const before = lists(calls).length;
@@ -318,7 +327,7 @@ describe('new notifications while the inbox is open', () => {
   });
 
   it('keeps focus where it was when the count goes up', async () => {
-    const { wrapper, services } = await mountView(api());
+    const { wrapper, services } = await mountView(api({ unread: () => 1 }));
     services.unread.apply({ unread: 1, capped: false }, 'poll');
     const check = wrapper.find('input[type="checkbox"]').element as HTMLInputElement;
     check.focus();
@@ -331,7 +340,7 @@ describe('new notifications while the inbox is open', () => {
   });
 
   it('offers a refresh button inside the live region, in the singular', async () => {
-    const { wrapper, services } = await mountView(api());
+    const { wrapper, services } = await mountView(api({ unread: () => 1 }));
     services.unread.apply({ unread: 1, capped: false }, 'poll');
 
     services.unread.apply({ unread: 2, capped: false }, 'poll');
@@ -342,7 +351,7 @@ describe('new notifications while the inbox is open', () => {
   });
 
   it('counts how many arrived, in the plural', async () => {
-    const { wrapper, services } = await mountView(api());
+    const { wrapper, services } = await mountView(api({ unread: () => 1 }));
     services.unread.apply({ unread: 1, capped: false }, 'poll');
 
     services.unread.apply({ unread: 4, capped: false }, 'poll');
@@ -353,7 +362,7 @@ describe('new notifications while the inbox is open', () => {
   });
 
   it('adds up successive arrivals', async () => {
-    const { wrapper, services } = await mountView(api());
+    const { wrapper, services } = await mountView(api({ unread: () => 1 }));
     services.unread.apply({ unread: 1, capped: false }, 'poll');
 
     services.unread.apply({ unread: 3, capped: false }, 'poll');
@@ -365,8 +374,7 @@ describe('new notifications while the inbox is open', () => {
   });
 
   it('measures each arrival from the latest count, including after a decrease', async () => {
-    const { wrapper, services } = await mountView(api());
-    services.unread.apply({ unread: 5, capped: false }, 'poll');
+    const { wrapper, services } = await mountView(api({ unread: () => 5 }));
 
     services.unread.apply({ unread: 2, capped: false }, 'poll');
     services.unread.apply({ unread: 3, capped: false }, 'poll');
@@ -377,8 +385,7 @@ describe('new notifications while the inbox is open', () => {
   });
 
   it('counts reaching the cap as at least one new notification', async () => {
-    const { wrapper, services } = await mountView(api());
-    services.unread.apply({ unread: 1000, capped: false }, 'poll');
+    const { wrapper, services } = await mountView(api({ unread: () => 1000 }));
 
     services.unread.apply({ unread: 1000, capped: true }, 'poll');
     await flushPromises();
@@ -388,8 +395,7 @@ describe('new notifications while the inbox is open', () => {
   });
 
   it('shows no button when the count goes down or stays', async () => {
-    const { wrapper, services } = await mountView(api());
-    services.unread.apply({ unread: 5, capped: false }, 'poll');
+    const { wrapper, services } = await mountView(api({ unread: () => 5 }));
 
     services.unread.apply({ unread: 5, capped: false }, 'poll');
     services.unread.apply({ unread: 4, capped: false }, 'poll');
@@ -421,7 +427,7 @@ describe('new notifications while the inbox is open', () => {
   it('moves focus to the heading after refreshing, since the button is gone', async () => {
     const main = document.createElement('main');
     document.body.append(main);
-    const { wrapper, services } = await mountView(api(), main);
+    const { wrapper, services } = await mountView(api({ unread: () => 1 }), main);
     services.unread.apply({ unread: 1, capped: false }, 'poll');
     services.unread.apply({ unread: 2, capped: false }, 'poll');
     await flushPromises();
@@ -434,8 +440,9 @@ describe('new notifications while the inbox is open', () => {
   });
 
   it('starts counting again after a refresh', async () => {
-    const { wrapper, services } = await mountView(api());
-    services.unread.apply({ unread: 1, capped: false }, 'poll');
+    let onServer = 1;
+    const { wrapper, services } = await mountView(api({ unread: () => onServer }));
+    onServer = 3;
     services.unread.apply({ unread: 3, capped: false }, 'poll');
     await flushPromises();
     await refreshButton(wrapper)!.trigger('click');
@@ -449,7 +456,7 @@ describe('new notifications while the inbox is open', () => {
   });
 
   it('clears the button when the filter reloads the list', async () => {
-    const { wrapper, services } = await mountView(api());
+    const { wrapper, services } = await mountView(api({ unread: () => 1 }));
     services.unread.apply({ unread: 1, capped: false }, 'poll');
     services.unread.apply({ unread: 2, capped: false }, 'poll');
     await flushPromises();
@@ -462,7 +469,7 @@ describe('new notifications while the inbox is open', () => {
   });
 
   it('stops listening after leaving', async () => {
-    const { wrapper, services, calls } = await mountView(api());
+    const { wrapper, services, calls } = await mountView(api({ unread: () => 1 }));
     services.unread.apply({ unread: 1, capped: false }, 'poll');
     await flushPromises();
     const before = lists(calls).length;
@@ -472,6 +479,341 @@ describe('new notifications while the inbox is open', () => {
     await flushPromises();
 
     expect(lists(calls)).toHaveLength(before);
+  });
+});
+
+describe('the baseline taken when the inbox loads', () => {
+  const MINUTE = 60_000;
+  const LAST_POLL = 'ew.unread.lastPollAt';
+  const counts = (calls: Call[]) => calls.filter(c => c.path.includes('/unread-count'));
+  const refreshButton = (wrapper: ReturnType<typeof mount>) => wrapper.findAll('button').find(b => b.text().includes('Refresh'));
+
+  /** Nhu mot lan tai day du trang: da co phien, va mot lan tham do vua xay ra nen lan dau phai cho 60 s. */
+  async function liveServices(server: { unread: number }, over: Api = {}, hub?: FakeBroadcastHub) {
+    const t = makeServices(api({ ...over, unread: () => server.unread }), hub);
+    t.signIn();
+    t.world.storage.tab().setItem(LAST_POLL, String(t.world.clock.now()));
+    wireUnreadPolling(t.services);
+    await flush();
+    await flushPromises();
+    return t;
+  }
+
+  function openInbox(t: TestServices) {
+    const router = createAppRouter(createMemoryHistory(), () => t.services.store.read(), routes);
+    return mount(NotificationsView, { attachTo: document.body, global: { plugins: [router], provide: { [ServicesKey as symbol]: t.services } } });
+  }
+
+  async function mountLive(server: { unread: number }, over: Api = {}, hub?: FakeBroadcastHub) {
+    const t = await liveServices(server, over, hub);
+    const wrapper = openInbox(t);
+    await flushPromises();
+    return { ...t, wrapper };
+  }
+
+  async function nextPoll(t: TestServices) {
+    await t.world.clock.advance(MINUTE);
+    await flushPromises();
+  }
+
+  /** Cho tung yeu cau tra loi theo thu tu minh chon. */
+  function gated() {
+    const open = { list: [] as Array<(r: Response) => void>, count: [] as Array<(r: Response) => void> };
+    const handler: Handler = path => new Promise<Response>(resolve => open[path.includes('/unread-count') ? 'count' : 'list'].push(resolve));
+    return { open, handler };
+  }
+
+  const page = (...ids: number[]): Response => jsonResponse({ items: ids.map(id => item(id)), nextCursor: null });
+  const unreadResponse = (unread: number): Response => jsonResponse({ unread, capped: false });
+
+  it('offers Refresh for a notification arriving between the page load and the first poll', async () => {
+    const server = { unread: 1 };
+    const { wrapper, services, world, calls } = await mountLive(server);
+    expect(counts(calls)).toHaveLength(1);
+
+    server.unread = 2;
+    await world.clock.advance(MINUTE);
+    await flushPromises();
+
+    expect(counts(calls)).toHaveLength(2);
+    expect(services.unread.current.unread).toBe(2);
+    expect(refreshButton(wrapper)!.text()).toBe('1 new notification — Refresh');
+    wrapper.unmount();
+  });
+
+  it('counts every arrival since the load, not just the last', async () => {
+    const server = { unread: 1 };
+    const t = await mountLive(server);
+
+    server.unread = 4;
+    await nextPoll(t);
+
+    expect(refreshButton(t.wrapper)!.text()).toBe('3 new notifications — Refresh');
+    t.wrapper.unmount();
+  });
+
+  it('shows no button when nothing arrived before the first poll', async () => {
+    const server = { unread: 3 };
+    const t = await mountLive(server);
+
+    await nextPoll(t);
+
+    expect(refreshButton(t.wrapper)).toBeUndefined();
+    t.wrapper.unmount();
+  });
+
+  it('asks for the list and the count at the same time', async () => {
+    const { handler } = gated();
+    const t = await mountView(handler);
+
+    expect(lists(t.calls)).toHaveLength(1);
+    expect(counts(t.calls)).toHaveLength(1);
+    expect(t.services.unread.known).toBe(false);
+    t.wrapper.unmount();
+  });
+
+  it.each(['list', 'count'] as const)('waits for both answers, whichever comes first (%s first)', async first => {
+    const { open, handler } = gated();
+    const t = await mountView(handler);
+    const answers = { list: () => open.list[0]!(page(1)), count: () => open.count[0]!(unreadResponse(5)) };
+
+    answers[first]();
+    await flushPromises();
+    expect(t.services.unread.known).toBe(false);
+    expect(t.wrapper.find('h2').exists()).toBe(false);
+
+    answers[first === 'list' ? 'count' : 'list']();
+    await flushPromises();
+
+    expect(t.services.unread.current.unread).toBe(5);
+    expect(t.wrapper.find('h2').text()).toBe('Alert 1');
+    t.wrapper.unmount();
+  });
+
+  it('a notification the list already contains but the count missed shows a harmless button at most', async () => {
+    const { open, handler } = gated();
+    const t = await mountView(handler);
+    open.list[0]!(page(2, 1));
+    open.count[0]!(unreadResponse(1));
+    await flushPromises();
+    expect(t.wrapper.findAll('h2')).toHaveLength(2);
+
+    t.services.unread.apply({ unread: 2, capped: false }, 'poll');
+    await flushPromises();
+
+    expect(refreshButton(t.wrapper)!.text()).toBe('1 new notification — Refresh');
+    expect(t.wrapper.findAll('h2')).toHaveLength(2);
+    t.wrapper.unmount();
+  });
+
+  it('known limit: a notification landing between the two server reads, counted but not listed, shows no button', async () => {
+    const { open, handler } = gated();
+    const t = await mountView(handler);
+    open.list[0]!(page(1));
+    open.count[0]!(unreadResponse(2));
+    await flushPromises();
+
+    t.services.unread.apply({ unread: 2, capped: false }, 'poll');
+    await flushPromises();
+
+    expect(refreshButton(t.wrapper)).toBeUndefined();
+    expect(t.services.unread.current.unread).toBe(2);
+    t.wrapper.unmount();
+  });
+
+  it('ignores the count of a load that was replaced', async () => {
+    const { open, handler } = gated();
+    const t = await mountView(handler);
+    await t.wrapper.find('input[type="checkbox"]').setValue(true);
+    await flushPromises();
+
+    open.list[0]!(page(1));
+    open.count[0]!(unreadResponse(9));
+    await flushPromises();
+    expect(t.services.unread.known).toBe(false);
+
+    open.list[1]!(page(1));
+    open.count[1]!(unreadResponse(2));
+    await flushPromises();
+
+    expect(t.services.unread.current.unread).toBe(2);
+    t.wrapper.unmount();
+  });
+
+  it('still shows the list when the count fails, and the first poll then only sets the mark', async () => {
+    let failing = true;
+    const healthy = api({ unread: () => 2 });
+    const t = await liveServices({ unread: 0 });
+    t.setHandler((path, init) => {
+      if (failing && path.includes('/unread-count')) {
+        failing = false;
+        return problem('upstream-unavailable', 502);
+      }
+
+      return healthy(path, init);
+    });
+    const wrapper = openInbox(t);
+    await flushPromises();
+
+    expect(wrapper.find('h2').text()).toBe('Alert 1');
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    expect(t.services.unread.known).toBe(false);
+
+    await nextPoll(t);
+
+    expect(t.services.unread.current.unread).toBe(2);
+    expect(refreshButton(wrapper)).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it('takes a new mark on Refresh', async () => {
+    const server = { unread: 1 };
+    const t = await mountLive(server);
+    server.unread = 3;
+    await nextPoll(t);
+    expect(refreshButton(t.wrapper)!.text()).toBe('2 new notifications — Refresh');
+
+    server.unread = 4; // den sau lan tham do, truoc khi bam
+    await refreshButton(t.wrapper)!.trigger('click');
+    await flushPromises();
+
+    expect(refreshButton(t.wrapper)).toBeUndefined();
+    expect(t.services.unread.current.unread).toBe(4);
+
+    await nextPoll(t);
+    expect(refreshButton(t.wrapper)).toBeUndefined();
+
+    server.unread = 5;
+    await nextPoll(t);
+    expect(refreshButton(t.wrapper)!.text()).toBe('1 new notification — Refresh');
+    t.wrapper.unmount();
+  });
+
+  it('takes a new mark after read-all', async () => {
+    const server = { unread: 3 };
+    const t = await mountLive(server, {
+      readAll: () => {
+        server.unread = 1; // mot thong bao den sau danh sach dang hien, nen van chua doc
+        return jsonResponse({ marked: 3 });
+      },
+    });
+
+    await button(t.wrapper, 'Mark all as read')!.trigger('click');
+    await flushPromises();
+    expect(t.services.unread.current.unread).toBe(1);
+
+    await nextPoll(t);
+    expect(refreshButton(t.wrapper)).toBeUndefined();
+
+    server.unread = 2;
+    await nextPoll(t);
+    expect(refreshButton(t.wrapper)!.text()).toBe('1 new notification — Refresh');
+    t.wrapper.unmount();
+  });
+
+  it('lowers the mark when this tab marks one as read', async () => {
+    const server = { unread: 3 };
+    const t = await mountLive(server, {
+      read: () => {
+        server.unread = 2;
+        return jsonResponse({ ...notification, readAt: '2026-11-08T16:42:27Z' });
+      },
+    });
+
+    await button(t.wrapper, 'Mark as read')!.trigger('click');
+    await flushPromises();
+    expect(t.services.unread.current.unread).toBe(2);
+
+    await nextPoll(t);
+    expect(refreshButton(t.wrapper)).toBeUndefined();
+
+    server.unread = 3;
+    await nextPoll(t);
+    expect(refreshButton(t.wrapper)!.text()).toBe('1 new notification — Refresh');
+    t.wrapper.unmount();
+  });
+
+  it('updates the shared badge straight away, without waiting for a poll', async () => {
+    const server = { unread: 7 };
+    const t = await liveServices(server);
+    const router = createAppRouter(createMemoryHistory(), () => t.services.store.read(), routes);
+    const badge = mount(UnreadBadge, { global: { plugins: [router], provide: { [ServicesKey as symbol]: t.services } } });
+    expect(badge.find('.badge').exists()).toBe(false);
+
+    const wrapper = openInbox(t);
+    await flushPromises();
+
+    expect(badge.find('.badge').text()).toBe('7');
+    expect(counts(t.calls)).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it('tells the other tabs the new number', async () => {
+    const hub = new FakeBroadcastHub();
+    const other = hub.channel('ew-unread');
+    const seen: unknown[] = [];
+    other.onmessage = event => seen.push(event.data);
+
+    const t = await mountLive({ unread: 4 }, {}, hub);
+    await flush();
+
+    expect(seen).toContainEqual({ type: 'count', userId: t.services.store.read()!.user.id, unread: 4, capped: false });
+    t.wrapper.unmount();
+  });
+
+  describe('two tabs', () => {
+    it('reaches the badge of a tab that has no inbox open', async () => {
+      const hub = new FakeBroadcastHub();
+      const server = { unread: 6 };
+      const other = await liveServices(server, {}, hub);
+      expect(other.services.unread.known).toBe(false);
+
+      const t = await mountLive(server, {}, hub);
+      await flush();
+
+      expect(other.services.unread.current.unread).toBe(6);
+      t.wrapper.unmount();
+    });
+
+    it('a read in one tab lowers the mark of the other, so the next arrival still shows', async () => {
+      const hub = new FakeBroadcastHub();
+      const server = { unread: 3 };
+      const over: Api = {
+        read: () => {
+          server.unread = 2;
+          return jsonResponse({ ...notification, readAt: '2026-11-08T16:42:27Z' });
+        },
+      };
+      const a = await mountLive(server, over, hub);
+      const b = await mountLive(server, over, hub);
+
+      await button(a.wrapper, 'Mark as read')!.trigger('click');
+      await flushPromises();
+      await flush();
+      expect(b.services.unread.current.unread).toBe(2);
+
+      server.unread = 3;
+      await nextPoll(b);
+
+      expect(refreshButton(b.wrapper)!.text()).toBe('1 new notification — Refresh');
+      a.wrapper.unmount();
+      b.wrapper.unmount();
+    });
+
+    it('a mark taken in one tab shows as new in another whose list is older', async () => {
+      const hub = new FakeBroadcastHub();
+      const server = { unread: 1 };
+      const a = await mountLive(server, {}, hub);
+
+      server.unread = 2;
+      const b = await mountLive(server, {}, hub);
+      await flush();
+
+      expect(refreshButton(a.wrapper)!.text()).toBe('1 new notification — Refresh');
+      expect(refreshButton(b.wrapper)).toBeUndefined();
+      a.wrapper.unmount();
+      b.wrapper.unmount();
+    });
   });
 });
 

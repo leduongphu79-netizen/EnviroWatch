@@ -979,3 +979,75 @@ describe('WebLocksLeader', () => {
     leader.release();
   });
 });
+
+describe('UnreadPoller baseline', () => {
+  it('sets the count without counting it as an increase', () => {
+    const h = new Harness();
+    const { poller, tracker } = h.tab();
+    const seen: UnreadChange[] = [];
+    tracker.subscribe(change => seen.push(change));
+
+    poller.applyBaseline(count(4));
+
+    expect(tracker.current).toEqual(count(4));
+    expect(tracker.known).toBe(true);
+    expect(seen.map(c => [c.increased, c.source])).toEqual([[false, 'baseline']]);
+  });
+
+  it('makes the first poll compare against it', async () => {
+    const h = new Harness();
+    const { poller, tracker } = h.tab(async () => count(6));
+    const seen: UnreadChange[] = [];
+    poller.applyBaseline(count(4));
+    tracker.subscribe(change => seen.push(change));
+
+    poller.start();
+    await flush();
+
+    expect(seen.at(-1)!.increased).toBe(true);
+    poller.stop();
+  });
+
+  it('broadcasts to the other tabs, once running', async () => {
+    const h = new Harness();
+    const { poller } = h.tab(async () => count(0));
+    const other = h.hub.channel(UNREAD_CHANNEL);
+    const seen: unknown[] = [];
+    other.onmessage = event => seen.push(event.data);
+    poller.start();
+    await flush();
+    seen.length = 0;
+
+    poller.applyBaseline(count(4, false));
+    await flush();
+
+    expect(seen).toEqual([{ type: 'count', userId: 'u1', unread: 4, capped: false }]);
+    poller.stop();
+  });
+
+  it('does not broadcast for nobody', async () => {
+    const h = new Harness();
+    const { poller } = h.tab(async () => count(0), null);
+    const other = h.hub.channel(UNREAD_CHANNEL);
+    const seen: unknown[] = [];
+    other.onmessage = event => seen.push(event.data);
+    poller.start();
+    await flush();
+    seen.length = 0;
+
+    poller.applyBaseline(count(4));
+    await flush();
+
+    expect(seen).toEqual([]);
+    poller.stop();
+  });
+
+  it('keeps a capped count', () => {
+    const h = new Harness();
+    const { poller, tracker } = h.tab();
+
+    poller.applyBaseline(count(1000, true));
+
+    expect(tracker.current).toEqual(count(1000, true));
+  });
+});
