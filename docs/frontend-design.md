@@ -1,6 +1,6 @@
 # EnviroWatch — Thiết kế Frontend Vue 3 + Vite
 
-Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), chờ duyệt trước 2b-2.
+Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), Bước 2b-2 xong (§14), chờ duyệt trước 3a.
 Nguồn sự thật về API: `docs/frontend-handoff.md`; tài liệu này không lặp lại hợp đồng API, chỉ dẫn chiếu theo số route (R1–R25) và số mục.
 
 | Nhãn | Nghĩa |
@@ -924,3 +924,105 @@ Lần chạy đầu có 6 sống, **đều do thiếu test** (không có cái n�
 - **Mọi hành vi trình duyệt:** focus, skip link, `prefers-reduced-motion`, `visibilitychange`, CORS, Web Locks; responsive 820 px mới có CSS, chưa xem.
 - **API thật:** toàn bộ dùng fixture từ handoff, chưa gọi 25 route thật từ code này.
 - **Luồng chưa làm:** M26–M28, S4–S8, Docker.
+
+---
+
+## 14. Kết quả Bước 2b-2 (2026-11-09)
+
+S4–S8, poller thông báo, Dockerfile + nginx + compose (chưa build), spec e2e B1–B15 (chưa chạy). **Chưa có gì chạy trên trình duyệt thật hay container.**
+
+### 14.1 Commit
+
+| Commit | Nội dung |
+|---|---|
+| `9bb5ab9` | Ghi các điểm lệch §13.6 là đã chốt |
+| `686c770` | S4 đăng ký nhận cảnh báo |
+| `c93e38c` | S5 hộp thư, poller, huy hiệu |
+| `ba582e9` | S6 tài khoản, S7 API key, S8 quản trị |
+| `1696811` | Dockerfile, nginx, compose, `.env.example` (một commit, chưa build) |
+| `f8646af` | `playwright.config.ts`, spec B1–B15 |
+| `8cd8073` | Test bổ sung từ thử đột biến, xóa mã chết |
+
+### 14.2 Test
+
+**751 test, 25 file, tất cả xanh** (552 ở 2b-1, thêm 199); `vue-tsc` và `vite build` xanh.
+
+Poller được test với nhiều tab giả (`FakeLockManager`, `FakeBroadcastChannel`, đồng hồ giả, `FakeStorage`). API key có test chứng minh: khóa không có trong DOM, `localStorage`, `sessionStorage`, URL, history state, `console` sau khi rời trang, và biến giữ khóa đã về `null`.
+
+### 14.3 Thử đột biến
+
+SHA-256 của 104 file trong `src/`, `tests/`, `nginx/` và `Dockerfile` trước và sau: **không đổi**.
+
+| | Số đột biến | Đỏ | Sống |
+|---|---|---|---|
+| M26, M27, M27b, M28 | 4 | 4 | 0 |
+| Mới (P, L, T, UU, UB, UI, NV, SF, SV, AV, AK, AD, W, S, FB, R, HD, NG, DK, Q) | 85 | 85 | 0 |
+| **Tổng** | **89** | **89** | **0** |
+
+Gồm mọi đột biến yêu cầu: upTo lấy sai, bỏ xóa cache khi đổi user, bỏ aria-live có điều kiện, lưu API key vào storage, không xóa key khi rời trang, bỏ lùi thăm dò, bỏ jitter, đổi 60 s, bỏ "1000+". Với 2a và 2b-1, cả M01–M30 nay đã chạy đủ.
+
+Lần chạy đầu có 91 đột biến, 6 sống:
+
+| Đột biến | Kết luận | Xử lý |
+|---|---|---|
+| P11 không phát số sau khi thăm dò | Thiếu test: tab mới nhận qua `hello` che mất | Thêm: lần thăm dò sau vẫn tới tab khác |
+| P13 429 tính như lỗi mạng | Thiếu test: lần đầu trùng 60 s | Thêm: 429 liên tiếp không giãn thời gian chờ |
+| P16 thành công không reset | Thiếu test: chỉ lộ ở lỗi kế tiếp | Thêm: sau thành công, lỗi tiếp theo là lỗi thứ nhất |
+| L07 xin khóa hai lần | Thiếu test | Thêm: vẫn hủy được yêu cầu đang chờ |
+| P14 lên lịch khi không còn đại diện | **Mã chết**: dừng hoặc mất vai trò đều hủy request, nên tới đó điều kiện luôn đúng | Xóa điều kiện, bỏ đột biến |
+| AD2 không trả ô chọn về giá trị cũ | **Mã chết**: Vue gán lại `value` mỗi lần render | Xóa dòng, bỏ đột biến; test "trả ô chọn về" vẫn còn |
+
+### 14.4 Lỗi thật test đã bắt được
+
+**Poller gọi mạng liên tục khi không có `localStorage`** (chế độ riêng tư, storage bị chặn): nhịp chỉ lưu ở `localStorage`, nên `due` luôn ở quá khứ và poller lặp không nghỉ. Test làm tiến trình hết bộ nhớ, nhờ vậy phát hiện. Đã thêm mốc trong bộ nhớ.
+
+### 14.5 Bundle (sau `vite build`)
+
+| Chunk | min | gzip |
+|---|---|---|
+| Entry `index-*.js` | 69,88 KB | 24,47 KB |
+| Vue runtime (`_plugin-vue_export-helper-*.js`, entry import tĩnh) | 60,47 KB | 23,76 KB |
+| **JS ban đầu (hai chunk trên)** | **130,35 KB** | **48,23 KB** |
+| Leaflet (`RegionMap`) | 149,56 KB | 43,67 KB |
+| uPlot (`TrendChart`) | 52,11 KB | 22,79 KB |
+| `RegionView` | 7,49 KB | 3,15 KB |
+| `AccountView` (gồm API key) | 6,89 KB | 2,51 KB |
+| `SubscriptionsView` | 6,43 KB | 2,65 KB |
+| `AdminUsersView` | 5,30 KB | 2,18 KB |
+| `NotificationsView` | 3,51 KB | 1,60 KB |
+
+**Ngân sách JS ban đầu ≤ 80 KB gzip: đạt (48,23 KB).** Hộp thư, admin, tài khoản là chunk lazy riêng. Quét `dist/` không có `JWT_`, `INTERNAL_API`, `WAQI`, `ewr_`, `ewk_`.
+
+### 14.6 Docker và compose (chưa build)
+
+- `docker manifest inspect` xác nhận hai tag tồn tại: `node:24.16.0-alpine3.24`, `nginxinc/nginx-unprivileged:1.30.6-alpine3.24`.
+- Cú pháp `docker-compose.yml` kiểm bằng bộ phân tích YAML có sẵn trong `playwright-core` (không thêm package, không dùng `docker compose config`): hợp lệ, có đủ 10 service.
+- Nội dung Dockerfile, nginx, compose, `.env.example` có test đọc cấu hình; **chưa build, chưa chạy nginx**, nên chưa biết file `include` hay `sed` có chạy đúng không.
+- Không sửa mã Gateway; `GATEWAY_CORS_ORIGIN` giữ mặc định.
+
+### 14.7 Spec e2e (chưa chạy)
+
+17 test trong 15 file, mỗi file ghi tiêu chí đạt, dữ liệu `@test.invalid` và cách dọn (`e2e/README.md`). **Chỉ kiểm bằng `vue-tsc` và `playwright test --list`.** Khi chạy thật có thể phải chỉnh. `setHidden` chỉ mô phỏng: Playwright không ẩn được tab thật. B15 không có đúng / sai, chỉ ghi kết quả theo tiêu chí đặt trước. B7 cần Identity tạm, B15 cần nâng `GATEWAY_RATE_ACCOUNT`.
+
+### 14.8 Khác với thiết kế
+
+| Mục | Khác gì | Lý do |
+|---|---|---|
+| §5.1 | Thêm tin `hello` trên `ew-unread`: tab mới hỏi, tab đại diện trả số | Không thì tab mới không có huy hiệu tới 60 s |
+| §5.1 | Tin số kèm `userId`, tab khác người bỏ qua | Không cho số của người này lọt sang người kia |
+| §5.2 | Có thêm mốc thăm dò trong bộ nhớ | Lỗi ở §14.4 |
+| §4.5 | Khi đổi người hoặc đăng xuất, xóa thêm `ew.unread.lastPollAt` | Người mới không phải chờ chu kỳ của người cũ |
+| §5.2 | Số tăng khi đang ở hộp thư thì tải lại trang đầu, nên các trang đã "Load more" bị thu lại | Đúng thiết kế, nhưng cần xem có khó chịu không |
+| §3.1 | `e2e/env.d.ts` tự khai báo phần Node cần dùng | Không có `@types/node` trong danh sách duyệt |
+| Quét mã | Thêm quy tắc cấm `console.*` trong `src/`; "không import Vue" mở rộng sang `notifications/` | Bổ sung cho quy tắc không log khóa |
+| S8 | Dòng của chính mình và của admin hiện "Server only" | Chỉ là gợi ý; lỗi 409 từ server vẫn được xử lý và có test |
+
+### 14.9 Vẫn **[chưa kiểm]**
+
+- **CSP (B12), điều kiện của Q9:** chưa áp, chưa chạy nginx. Hỏng Leaflet / uPlot thì DỪNG và báo, không tự nới.
+- **Container:** Dockerfile, `sed` CSP, `include`, không root, SPA fallback, `/health`, ảnh hưởng ổ C. Bạn đã nhận dọn ổ C trước 3a; hiện còn 5,9 GB.
+- **`npm ci` trong image** chưa chạy trên Alpine.
+- **Toàn bộ e2e B1–B15**, kể cả Web Locks, BroadcastChannel, CORS POST, N4 và 25 route thật.
+- **uPlot chưa vẽ thật**, Leaflet chưa có bố cục, tile OSM với Referer `localhost`.
+- **`FakeIdentity` chưa đối chiếu service thật.**
+- **Firefox, Safari:** không có trên máy.
