@@ -6,6 +6,8 @@ export const GATEWAY = 'http://localhost:5000';
 /** Mat khau dung mot lan cho tai khoan @test.invalid vua tao; khong phai bi mat. */
 export const PASSWORD = 'e2e-throwaway-passphrase';
 export const SESSION_KEY = 'ew.session';
+/** Container Postgres de doi chieu; dat E2E_PG_CONTAINER khi chay tren project kiem toan (docs/system-test-plan.md). */
+export const PG_CONTAINER = process.env['E2E_PG_CONTAINER'] ?? 'envirowatch-postgres';
 
 let counter = 0;
 
@@ -98,7 +100,7 @@ export function publishComposite(slug: string, timestampIso: string): void {
 
 /** Chi doc Postgres de doi chieu giao dien voi du lieu that. Tra ve tung dong, cot cach nhau boi "|". */
 export function db(database: string, sql: string): string[] {
-  const out = execFileSync('docker', ['exec', 'envirowatch-postgres', 'sh', '-c', 'psql -U "$POSTGRES_USER" -d "$0" -At -F "|" -c "$1"', database, sql], { stdio: 'pipe' });
+  const out = execFileSync('docker', ['exec', PG_CONTAINER, 'sh', '-c', 'psql -U "$POSTGRES_USER" -d "$0" -At -F "|" -c "$1"', database, sql], { stdio: 'pipe' });
   return String(out).split(/\r?\n/).filter(line => line !== '');
 }
 
