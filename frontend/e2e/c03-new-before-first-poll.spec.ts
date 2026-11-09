@@ -1,7 +1,6 @@
 // Buoc 3c: thong bao den trong khoang giua luc tai trang hop thu (full load) va lan tham do dau tien.
 // Tieu chi cua 3c: thong bao moi den khi dang mo thi hien nut "N new notifications - Refresh".
-// DO co chu y: spec nay ghi lai mot lo hong da thay (docs/frontend-design.md Buoc 3c), chua sua, cho quyet dinh.
-// Co che: UnreadTracker coi lan biet so dau tien la moc, va ew.unread.lastPollAt lam lan tham do dau sau khi tai trang tre toi 60 s.
+// Hoi quy cho loi o frontend-design §17.5: hop thu lay so chua doc song song voi danh sach lam moc, lan tham do dau so voi moc.
 // Du lieu: mot tai khoan e2e-c3-*@test.invalid, hai canh bao Ha Noi. Don: e2e/README.md.
 import { expect, test } from '@playwright/test';
 import { db, login, publishAlert, register, signIn, subscribe, uniqueEmail } from './support';

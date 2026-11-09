@@ -152,7 +152,6 @@ test('a new user subscribes, receives real alerts and works through the inbox', 
     await expect.poll(() => rows().length, { timeout: 30_000 }).toBe(27);
     results['deliveriesAfterBurst'] = db('notification_db', `select status, count(*) from notification_deliveries d join notifications n on n.id=d.notification_id where n.user_id='${userId}' group by 1 order by 1`);
 
-    const pollsAtLoad = pollsA.n;
     await a.goto('/notifications');
     await expect(list).toHaveCount(20);
     await expect.soft(loadMore).toBeVisible();
@@ -172,9 +171,6 @@ test('a new user subscribes, receives real alerts and works through the inbox', 
     await a.getByLabel('Unread only').uncheck();
     await expect(list).toHaveCount(20);
 
-    // Lan tham do dau sau khi tai trang chi lam moc, khong tinh la tang (ca nay rieng o c03): doi no xong moi phat.
-    await expect.poll(() => pollsA.n, { timeout: 75_000 }).toBeGreaterThan(pollsAtLoad);
-    await a.waitForTimeout(500);
     const firstBefore = await list.first().textContent();
     const publishedAt = Date.now();
     publishAlert('hanoi', new Date().toISOString(), 171);
@@ -207,7 +203,8 @@ test('a new user subscribes, receives real alerts and works through the inbox', 
     await expect.poll(() => bodies.length).toBe(1);
     expect.soft(JSON.parse(bodies[0]!)).toEqual({ upTo: newestShown });
     await expect.poll(() => rows().filter(row => row.readAt === '').map(row => row.id), { timeout: 15_000 }).toEqual([late]);
-    await expect.poll(() => list.first().locator('.state').count()).toBe(1);
+    // Doi danh sach tai lai xong that: dong dau von da chua doc tu truoc, khong dung lam dau hieu duoc.
+    await expect.poll(async () => (await unreadOf()).filter(Boolean).length, { timeout: 15_000 }).toBe(1);
     await compareAll('after read-all');
     results['readAll'] = { upToIsNewestShown: JSON.parse(bodies[0]!).upTo === newestShown, lateStaysUnread: rows().find(row => row.id === late)!.readAt === '' };
     await expect.poll(() => badge(a), { timeout: 80_000 }).toBe('1');
