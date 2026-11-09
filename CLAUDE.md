@@ -813,6 +813,7 @@ Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đ
 
 ## Giới hạn đã biết
 
+- **Alert — mất `AlertTriggered` khi publish lỗi sau khi đã ghi DB:** `active_alerts` được ghi trước, publish sau, không có outbox. Publish lỗi thì retry MassTransit thấy alert đã active nên không raise lại, event mất cho tới khi đợt đó resolve. Chưa tái hiện được tất định (`docs/system-test-plan.md` R5).
 - **Alert chưa chặn số đo có timestamp tương lai** (Environmental chặn quá now + 5 phút); Ingestion luôn dùng thời điểm poll nên chỉ
   message thủ công hoặc lệch đồng hồ mới gây ra. Đã thấy thật ở 3c: một message thủ công +10 phút bị Environmental bỏ nhưng nằm trong
   `alert_db.region_readings` cho tới khi số đo mới hơn ghi đè. Hướng sửa gợi ý: thêm cùng dung sai 5 phút vào consumer của Alert.
