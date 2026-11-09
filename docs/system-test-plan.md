@@ -410,3 +410,11 @@ Trước khi có bus, `identity-api`, `environmental-api`, `notification-worker`
 2. R4: thêm `restart: on-failure` hoặc retry ở bootstrapper, và sửa câu trong `CLAUDE.md`.
 3. H4: thêm timeout publish cho Ingestion, hay chấp nhận treo tới khi broker về.
 4. Mã thoát 139 khi lỗi khởi động: có cần chuyển thành dòng FTL + mã 1 như kiểm cấu hình không.
+
+### 5.8 Đã chốt sau 3a (chủ dự án, 2026-11-09)
+
+1. **H2 + healthcheck RabbitMQ:** đổi healthcheck sang `rabbitmq-diagnostics -q check_port_connectivity` (giữ interval / retries / start_period), thêm `Ingestion:InitialDelay` (compose mặc định 30 s, mã mặc định 0), và `ingestion-worker` thêm `depends_on` `alert-worker`, `environmental-api` (`service_started`).
+2. **R4:** `restart: on-failure` cho 6 service ứng dụng (`identity-api`, `environmental-api`, `ingestion-worker`, `alert-worker`, `notification-worker`, `gateway`); không thêm cho `postgres`, `rabbitmq`, `mailhog`, `frontend`.
+3. **H4:** chấp nhận, ghi vào giới hạn đã biết.
+4. **Mã thoát 139 khi lỗi khởi động:** chưa đổi, ghi vào việc dọn Phase 3.
+5. **Trình tự:** sửa từng việc một commit; chạy lại a1 ×3, a2, a3, a4 để chứng minh (trượt thì DỪNG và báo, không sang 3b); rồi 3b (b1–b8, c1–c6), DỪNG sau 3b.
