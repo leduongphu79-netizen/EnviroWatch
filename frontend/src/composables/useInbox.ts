@@ -53,7 +53,8 @@ export function useInbox(onFailure: (error: unknown) => void) {
   }
 
   async function loadMore(): Promise<void> {
-    if (nextCursor.value === null || loadingMore.value) {
+    // Dang tai lai thi bo qua: freshSignal() ben duoi se huy lan tai do, danh sach cu o lai va `loading` khong bao gio ha (frontend-design §17.7).
+    if (nextCursor.value === null || loadingMore.value || loading.value) {
       return;
     }
 

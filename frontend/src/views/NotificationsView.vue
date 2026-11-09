@@ -15,6 +15,7 @@ const { items, nextCursor, unreadOnly, loading, loadingMore, newCount, loadFirst
 onMounted(() => void loadFirst());
 watch(unreadOnly, () => void loadFirst());
 
+const busy = computed(() => loading.value || loadingMore.value);
 const newLabel = computed(() => `${newCount.value} new notification${newCount.value === 1 ? '' : 's'} — Refresh`);
 
 async function showNew(): Promise<void> {
@@ -60,7 +61,7 @@ function severityLabel(item: NotificationItem): string {
     </li>
   </ul>
 
-  <button v-if="nextCursor !== null" type="button" class="button button-quiet" :disabled="loadingMore || feedback.blocked.value" @click="loadMore">Load more</button>
+  <button v-if="nextCursor !== null" type="button" class="button button-quiet" :disabled="busy || feedback.blocked.value" :aria-busy="busy" @click="loadMore">Load more</button>
 </template>
 
 <style scoped>

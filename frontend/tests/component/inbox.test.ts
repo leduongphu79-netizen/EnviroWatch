@@ -7,6 +7,7 @@ import type { NotificationItem, NotificationPage } from '../../src/api/types';
 import { ServicesKey } from '../../src/app/services';
 import { wireUnreadPolling } from '../../src/app/unreadWiring';
 import UnreadBadge from '../../src/components/UnreadBadge.vue';
+import { useInbox } from '../../src/composables/useInbox';
 import { createAppRouter } from '../../src/router';
 import NotificationsView from '../../src/views/NotificationsView.vue';
 import notificationsViewSource from '../../src/views/NotificationsView.vue?raw';
@@ -190,6 +191,181 @@ describe('NotificationsView list', () => {
     expect(wrapper.find('[role="alert"]').text()).toContain('Try again in 60 s.');
     expect(button(wrapper, 'Mark all as read')!.attributes('disabled')).toBeDefined();
     expect(button(wrapper, 'Mark as read')!.attributes('disabled')).toBeDefined();
+    wrapper.unmount();
+  });
+});
+
+describe('Load more while the list is loading', () => {
+  const more = (wrapper: ReturnType<typeof mount>) => button(wrapper, 'Load more')!;
+  const cursorCalls = (calls: Call[]) => lists(calls).filter(c => c.path.includes('cursor='));
+  const page = (next: string | null, ...ids: number[]): Response => jsonResponse({ items: ids.map(id => item(id)), nextCursor: next });
+
+  /** Lan tai dau tra loi ngay va con trang sau; moi lan tai danh sach ve sau cho test tu tra loi. */
+  function heldAfterFirst() {
+    const held: Array<(r: Response) => void> = [];
+    let n = 0;
+    const handler: Handler = (path, init) => {
+      if (!path.startsWith('/api/notifications?')) {
+        return api()(path, init);
+      }
+
+      return ++n === 1 ? page('c', 1) : new Promise<Response>(resolve => held.push(resolve));
+    };
+    return { held, handler };
+  }
+
+  const reloadBy = {
+    'the unread filter': (wrapper: ReturnType<typeof mount>) => wrapper.find('input[type="checkbox"]').setValue(true),
+    'mark all as read': (wrapper: ReturnType<typeof mount>) => button(wrapper, 'Mark all as read')!.trigger('click'),
+  };
+
+  it('is unlocked and not busy when nothing is loading', async () => {
+    const { handler } = heldAfterFirst();
+    const { wrapper } = await mountView(handler);
+
+    expect(more(wrapper).attributes('disabled')).toBeUndefined();
+    expect(more(wrapper).attributes('aria-busy')).toBe('false');
+    wrapper.unmount();
+  });
+
+  it.each(Object.keys(reloadBy) as Array<keyof typeof reloadBy>)('is locked and busy during a reload caused by %s, then unlocks', async cause => {
+    const { held, handler } = heldAfterFirst();
+    const { wrapper } = await mountView(handler);
+
+    await reloadBy[cause](wrapper);
+    await flushPromises();
+
+    expect(more(wrapper).attributes('disabled')).toBeDefined();
+    expect(more(wrapper).attributes('aria-busy')).toBe('true');
+
+    held[0]!(page('d', 3));
+    await flushPromises();
+
+    expect(more(wrapper).attributes('disabled')).toBeUndefined();
+    expect(more(wrapper).attributes('aria-busy')).toBe('false');
+    wrapper.unmount();
+  });
+
+  it.each(Object.keys(reloadBy) as Array<keyof typeof reloadBy>)('a click during a reload caused by %s does not cancel that reload', async cause => {
+    const { held, handler } = heldAfterFirst();
+    const { wrapper, calls } = await mountView(handler);
+    await reloadBy[cause](wrapper);
+    await flushPromises();
+    const reload = lists(calls).at(-1)!;
+
+    await more(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(cursorCalls(calls)).toHaveLength(0);
+    expect((reload.init.signal as AbortSignal).aborted).toBe(false);
+
+    held[0]!(page(null, 7, 8));
+    await flushPromises();
+
+    expect(wrapper.findAll('h2').map(h => h.text())).toEqual(['Alert 7', 'Alert 8']);
+    expect(wrapper.find('[role="status"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('ignores loadMore itself during a reload, for a click that was already on its way', async () => {
+    const { held, handler } = heldAfterFirst();
+    const t = makeServices(handler);
+    t.signIn();
+    let inbox!: ReturnType<typeof useInbox>;
+    const harness = defineComponent({
+      setup() {
+        inbox = useInbox(() => undefined);
+        return () => null;
+      },
+    });
+    const wrapper = mount(harness, { global: { provide: { [ServicesKey as symbol]: t.services } } });
+    await inbox.loadFirst();
+    const reload = inbox.loadFirst();
+    await flushPromises();
+    const running = lists(t.calls).at(-1)!;
+
+    await inbox.loadMore();
+
+    expect(cursorCalls(t.calls)).toHaveLength(0);
+    expect((running.init.signal as AbortSignal).aborted).toBe(false);
+    expect(inbox.loadingMore.value).toBe(false);
+    expect(inbox.loading.value).toBe(true);
+
+    held[0]!(page(null, 7));
+    await reload;
+
+    expect(inbox.items.value.map(i => i.title)).toEqual(['Alert 7']);
+    expect(inbox.loading.value).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('unlocks after a reload fails, and the next page still loads', async () => {
+    const { held, handler } = heldAfterFirst();
+    const { wrapper, calls } = await mountView(handler);
+    await wrapper.find('input[type="checkbox"]').setValue(true);
+    await flushPromises();
+
+    held[0]!(problem('upstream-unavailable', 502));
+    await flushPromises();
+
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true);
+    expect(more(wrapper).attributes('disabled')).toBeUndefined();
+    expect(more(wrapper).attributes('aria-busy')).toBe('false');
+
+    await more(wrapper).trigger('click');
+    await flushPromises();
+    expect(cursorCalls(calls)).toHaveLength(1);
+
+    held[1]!(page(null, 2));
+    await flushPromises();
+
+    expect(wrapper.findAll('h2').map(h => h.text())).toEqual(['Alert 1', 'Alert 2']);
+    wrapper.unmount();
+  });
+
+  it('unlocks after the latest of two overlapping reloads answers', async () => {
+    const { held, handler } = heldAfterFirst();
+    const { wrapper } = await mountView(handler);
+    await wrapper.find('input[type="checkbox"]').setValue(true);
+    await flushPromises();
+    await wrapper.find('input[type="checkbox"]').setValue(false);
+    await flushPromises();
+    expect(more(wrapper).attributes('disabled')).toBeDefined();
+
+    held[1]!(page('d', 4));
+    await flushPromises();
+
+    expect(more(wrapper).attributes('disabled')).toBeUndefined();
+    expect(more(wrapper).attributes('aria-busy')).toBe('false');
+    wrapper.unmount();
+  });
+
+  it('is locked and busy while its own page loads, then unlocks', async () => {
+    const { held, handler } = heldAfterFirst();
+    const { wrapper } = await mountView(handler);
+
+    await more(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(more(wrapper).attributes('disabled')).toBeDefined();
+    expect(more(wrapper).attributes('aria-busy')).toBe('true');
+
+    held[0]!(page('d', 2));
+    await flushPromises();
+
+    expect(more(wrapper).attributes('disabled')).toBeUndefined();
+    expect(more(wrapper).attributes('aria-busy')).toBe('false');
+    wrapper.unmount();
+  });
+
+  it('a 429 block locks it without calling it busy', async () => {
+    const { wrapper } = await mountView(api({ pages: () => ({ items: [item(1)], nextCursor: 'c' }), readAll: () => problem('too-many-requests', 429, { 'Retry-After': '60' }) }));
+
+    await button(wrapper, 'Mark all as read')!.trigger('click');
+    await flushPromises();
+
+    expect(more(wrapper).attributes('disabled')).toBeDefined();
+    expect(more(wrapper).attributes('aria-busy')).toBe('false');
     wrapper.unmount();
   });
 });
