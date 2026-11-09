@@ -295,6 +295,7 @@ Chỉ kiểm nếu có mạng. WAQI là tùy chọn: kiểm set / not-set **tron
 | R8 | Hạn mức Gateway chung một IP từ host | Nâng qua biến shell như 3c; hạn mức mặc định đã kiểm riêng ở Gateway 3b và frontend B10 |
 | R9 | Giờ chạy ảnh hưởng dữ liệu mô phỏng (`uv-very-high` ban ngày) | Đăng ký đúng 2 luật, vùng chọn theo công thức |
 | R10 | `docker compose up` trên project chính tạo lại container Postgres (đã ghi trong `CLAUDE.md`), làm `FinishedAt` mất giá trị đối chiếu | Dùng `docker start`, không `compose up`, cho hạ tầng chính |
+| R11 | Dừng service .NET **trong lúc đang khởi động** cho mã 139: đã thấy thật ở Gateway (SIGTERM 1,2 s sau khi start, `TaskCanceledException` từ `KestrelServerImpl.BindAsync` lọt ra `app.Run()`) | Kịch bản e luôn chờ `/health` 200 trước khi dừng để mã thoát có ý nghĩa; mã 139 khi dừng trong lúc khởi động được ghi riêng, không tính là trượt e1 |
 
 ### 4.3 [chưa kiểm] sau khi hoàn thành kế hoạch này
 
