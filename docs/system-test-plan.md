@@ -1,0 +1,320 @@
+# Kiểm toàn hệ thống — Kế hoạch (Bước 0 + Bước 1)
+
+> **Trạng thái:** chỉ là kế hoạch, chờ duyệt. Chưa chạy container nào cho phần này, chưa đổi compose / `.env`, chưa build image.
+> Ngày lập: 2026-11-09. Nguồn: `docker-compose.yml`, tên biến trong `.env.example`, `CLAUDE.md`, `docs/ingestion-service-design.md`,
+> `docs/alert-service-design.md`, `docs/frontend-design.md` §17, đọc mã nguồn và metadata image (`docker image inspect`, `docker system df`).
+
+**Mục tiêu:** bật cùng lúc cả 10 container (`postgres`, `rabbitmq`, `mailhog`, `identity-api`, `environmental-api`, `ingestion-worker`, `alert-worker`, `notification-worker`, `gateway`, `frontend`) và chạy luồng thật từ Ingestion tới giao diện, **không dùng `tools/publish-event.mjs`**.
+
+## 0. Kết quả đọc (Bước 0)
+
+### 0.1 Từng service trong compose
+
+Tên project trong file: `name: envirowatch`. **Không service nào có `restart:`.** Chỉ `postgres` và `rabbitmq` có healthcheck.
+
+| Service | `container_name` (cố định) | `depends_on` (điều kiện) | Cổng host → biến `.env` |
+|---|---|---|---|
+| `postgres` | `envirowatch-postgres` | không | 5432 → `POSTGRES_PORT` |
+| `rabbitmq` | `envirowatch-rabbitmq` | không | 5672 → `RABBITMQ_PORT`; 15672 → `RABBITMQ_MGMT_PORT` |
+| `mailhog` | `envirowatch-mailhog` | không | 1025 → `MAILHOG_SMTP_PORT`; 8025 → `MAILHOG_UI_PORT` |
+| `identity-api` | `envirowatch-identity-api` | postgres, rabbitmq (`service_healthy`) | 5001 → `IDENTITY_API_PORT` |
+| `environmental-api` | `envirowatch-environmental-api` | postgres, rabbitmq (`service_healthy`) | 5002 → `ENVIRONMENTAL_API_PORT` |
+| `ingestion-worker` | `envirowatch-ingestion-worker` | **chỉ** rabbitmq (`service_healthy`) | không |
+| `alert-worker` | `envirowatch-alert-worker` | postgres, rabbitmq (`service_healthy`) | không |
+| `notification-worker` | `envirowatch-notification-worker` | postgres, rabbitmq (`service_healthy`), mailhog (`service_started`) | 5003 → `NOTIFICATION_API_PORT` |
+| `gateway` | `envirowatch-gateway` | identity-api, environmental-api, notification-worker (`service_started`) | 5000 → `GATEWAY_PORT` |
+| `frontend` | `envirowatch-frontend` | không | 5173 → `FRONTEND_PORT` |
+
+Healthcheck: `postgres` là `pg_isready` (5 s / 10 lần / start 10 s), `rabbitmq` là `rabbitmq-diagnostics -q ping` (10 s / 10 lần / start 20 s).
+
+**Lưu trữ:** volume có tên `postgres-data` (thực tế `envirowatch_postgres-data`, tiền tố theo project) và bind `./scripts/init-db` chỉ đọc. RabbitMQ **không** khai báo volume nhưng image có `VOLUME /var/lib/rabbitmq`, nên dữ liệu broker nằm trong volume ẩn danh (`12bf71ba…`). MailHog chỉ giữ trong bộ nhớ.
+
+### 0.2 Khả năng cô lập
+
+| Câu hỏi | Trả lời (đã kiểm bằng đọc) |
+|---|---|
+| Chỉ `-p <tên>` có đủ không? | **Không.** Cả 10 service có `container_name` cố định, không phụ thuộc project, nên trùng tên với 10 container đang có. Không đổi được bằng biến shell |
+| Volume có tách được không? | **Có, tự động.** `postgres-data` không đặt `name:` nên mang tiền tố project; volume ẩn danh của RabbitMQ cũng mới |
+| Cổng có tách được không? | **Có**, cả 10 ánh xạ đều có biến, biến shell thắng `.env` |
+| Vậy đổi cổng là xong? | **Không.** Bundle và `connect-src` của CSP đông cứng origin Gateway lúc build (`FRONTEND_API_ORIGIN`), CORS chỉ nhận đúng một origin, và `frontend/e2e` viết cứng `5000`, `5173`, `8025` |
+| Image có dùng lại được với `-p` khác không? | **Không tự động.** Service dùng `build:`, không có `image:`, nên tên image mặc định đổi theo project (`envirowatch-st-gateway`) và compose sẽ build lại |
+| `Ingestion:Scenario` có đặt được bằng biến shell không? | **Không trực tiếp.** Compose chỉ truyền những biến liệt kê trong `environment:`; `Ingestion__Scenario__*` không nằm trong đó |
+
+### 0.3 Độ mới của image
+
+Không có commit nào sau lúc build ở Gateway, Identity, Notification. Ba image còn lại cũ hơn HEAD:
+
+| Image | Build lúc | Thay đổi sau đó | Ảnh hưởng hành vi |
+|---|---|---|---|
+| `envirowatch-alert-worker` | 04/11 22:52 | `2c3062f` (Dockerfile sang `aspnet:10.0`), `98b94e1` (Contracts thêm 2 record) | Image đã có `ASPNET_VERSION=10.0.14` nên build từ Dockerfile đã sửa. Mã không đổi về hành vi |
+| `envirowatch-environmental-api` | 07/11 20:30 | `942d210` (gỡ package Design), `98b94e1` | Không đổi logic |
+| `envirowatch-ingestion-worker` | 07/11 20:12 | `98b94e1` | Không đổi logic |
+
+Muốn nói "đã kiểm đúng HEAD" thì phải build lại ba image này (câu hỏi 3).
+
+## 1. Phương án cô lập
+
+### 1.1 So sánh
+
+| | Phương án | Cách làm | Rủi ro | Kết luận |
+|---|---|---|---|---|
+| **A** | **Project riêng, volume riêng, cổng mặc định; stack chính dừng trong lúc kiểm** | `-p envirowatch-st` + file override tạm trong `.tmp/` đổi `container_name`, trỏ `image:` về image sẵn có | Quên `-p` / `-f` thì lệnh đánh vào project chính (giảm bằng script bọc, §1.3). Stack chính không dùng được trong lúc kiểm | **Đề xuất** |
+| B | Project riêng, cổng khác, chạy song song stack chính | Như A, thêm 10 biến cổng, build lại frontend với origin khác, đổi CORS, tham số hóa `support.ts`, `playwright.config.ts` | Phải có image frontend khác với image được kiểm; nhiều chỗ đổi cho lợi ích không cần; VM Docker chỉ 3,74 GiB cho hai stack | Không chọn |
+| C | Dùng chung container Postgres / RabbitMQ, database + vhost riêng | Đổi connection string cho 5 service, thêm `RabbitMq__VirtualHost` (compose không có; Alert viết cứng vhost `/` trong `Program.cs`) | Chạm volume chính; **phải sửa mã Alert**; không kiểm được khởi động nguội | Không chọn |
+| D | Chạy trên project chính, cho baseline đổi rồi khôi phục | `pg_dump` trước, khôi phục sau | Khôi phục cần xóa dữ liệu (trái "không TRUNCATE"); `notification-alerts_error` và volume ẩn danh không sao lưu được đơn giản; hỏng giữa chừng là mất baseline | Không chọn |
+
+**Lý do chọn A:** stack chính không cần chạy song song, nên đụng cổng không phải vấn đề thật. Volume chính **không được mount vào container nào** suốt quá trình, đây là bảo đảm mạnh nhất. Giữ cổng mặc định nghĩa là đúng image frontend, đúng CORS, đúng spec. Volume mới rỗng còn cho kiểm thật lần chạy `init-multiple-dbs.sh`, thứ chưa được kiểm từ Phase 0.
+
+Đánh đổi của A: kiểm trên database rỗng, không phải trên dữ liệu baseline. Bootstrapper trên database đã có bảng đã được kiểm ở các Bước 3 trước.
+
+### 1.2 File override (tạo ở Bước 2, nằm trong `.tmp/`, không commit)
+
+```yaml
+# .tmp/compose.system-test.yml, chỉ dùng cùng -p envirowatch-st
+services:
+  postgres:            { container_name: envirowatch-st-postgres }
+  rabbitmq:            { container_name: envirowatch-st-rabbitmq }
+  mailhog:             { container_name: envirowatch-st-mailhog }
+  identity-api:        { container_name: envirowatch-st-identity-api, image: "envirowatch-identity-api:latest", pull_policy: never }
+  notification-worker: { container_name: envirowatch-st-notification-worker, image: "envirowatch-notification-worker:latest", pull_policy: never }
+  gateway:             { container_name: envirowatch-st-gateway, image: "envirowatch-gateway:latest", pull_policy: never }
+  frontend:            { container_name: envirowatch-st-frontend, image: "envirowatch-frontend:latest", pull_policy: never }
+  environmental-api:   { container_name: envirowatch-st-environmental-api }   # build tên envirowatch-st-*, câu hỏi 3
+  alert-worker:        { container_name: envirowatch-st-alert-worker }        # như trên
+  ingestion-worker:
+    container_name: envirowatch-st-ingestion-worker                           # như trên
+    environment:
+      # Không giá trị = lấy từ shell; shell không đặt thì biến không tồn tại trong container.
+      Ingestion__Scenario__Region:
+      Ingestion__Scenario__Values__aqi:
+      Ingestion__Scenario__Values__humidity:
+```
+
+Bí mật (`JWT_SIGNING_KEY`, `INTERNAL_API_KEY`) vẫn do compose tự đọc từ `.env`; không ai đọc hay in. Vì `docker compose config` bị cấm, kết quả ghép file được kiểm bằng `up --dry-run --no-build`, rồi `docker inspect` chỉ lấy tên, image, mount, cổng (**không** lấy `Config.Env`). Sự có mặt của biến kịch bản kiểm trong container, chỉ in set / not-set.
+
+Các biến quyết định tiêu chí luôn đặt tường minh trong shell (giá trị trong `.env` không được đọc nên không giả định): `INGESTION_MODE=Simulated`, `INGESTION_POLL_INTERVAL=00:01:00`, `ALERT_READING_TTL=00:30:00`, `NOTIFICATION_EMAIL_COOLDOWN=01:00:00`, `NOTIFICATION_SEED_ENABLED=false`, các `GATEWAY_RATE_*` như `.tmp/raised.sh`.
+
+### 1.3 Chống đánh nhầm vào project chính
+
+Mọi lệnh compose đi qua `.tmp/st.sh`, luôn thêm `-p envirowatch-st -f docker-compose.yml -f .tmp/compose.system-test.yml`, từ chối tên project khác và từ chối `down -v` trừ khi có cờ riêng đã được duyệt. Mỗi giai đoạn in lại danh sách container đang chạy; có container không mang tiền tố `envirowatch-st-` thì dừng.
+
+### 1.4 Chứng minh baseline không đổi
+
+Baseline hiện tại (đã so ở Phần 1 của lượt này): `identity_db` 0 dòng; `notification_db` 3 dòng seed tắt; `alert_db` `active_alerts=3`, `alert_events=3`, `region_readings=364`; `environmental_db` `readings=3276`, `max(recorded_at)=2026-11-07 13:53:21.791616+00`; `notification-alerts_error=1`; MailHog 0.
+
+1. **Trước:** `docker start` postgres / rabbitmq / mailhog **chính** (không `compose up`, vì lệnh đó tạo lại container), chạy `.tmp/baseline.sh` (định dạng 3c) và thêm băm nội dung từng bảng: `count(*)` + `md5(string_agg(md5(t::text), '' ORDER BY md5(t::text)))`. Ghi `State.FinishedAt` của cả 10 container chính và tên volume sau khi dừng.
+2. **Trong:** đầu mỗi giai đoạn, kiểm 10 container chính vẫn `Exited`, `FinishedAt` không đổi (nghĩa là chưa từng được bật).
+3. **Sau:** dừng project test, `docker start` hạ tầng chính, chạy lại hai bước đo. **Tiêu chí: `diff` rỗng** (số dòng, băm, `max(recorded_at)`, queue). Dừng lại đúng thứ tự.
+
+Không băm thân message trong `notification-alerts_error` (chứa dữ liệu thử, không peek khi không cần); chỉ so số lượng.
+
+### 1.5 Dọn
+
+- Không `down -v` trên project chính, không `prune`, không `TRUNCATE`, không xóa image / volume chính.
+- Project test: dừng theo thứ tự §3e, rồi `down` **không** `-v` (gỡ container + network của riêng project test).
+- Volume test (`envirowatch-st_postgres-data`, volume ẩn danh của RabbitMQ test) và 3 image `envirowatch-st-*`: quy tắc 11 cấm tự xóa, nên giữ lại, liệt kê tên + dung lượng để chủ dự án quyết (câu hỏi 2).
+- File tạm chỉ trong `.tmp/`, dọn đúng file đã tạo.
+
+## 2. Dung lượng ổ C
+
+**Đo hôm nay:** trống **7,588 GB**. Sau lần build frontend ở Phần 1 vẫn 7,588 GB vì `docker_data.vhdx` (11,02 GB) còn khoảng trống bên trong. Trong Docker: image 2,036 GB, volume 410,7 MB, build cache 1,215 GB.
+
+| Hạng mục | Dự toán | Cơ sở |
+|---|---|---|
+| Image dùng lại (Gateway, Identity, Notification, Frontend, hạ tầng) | 0 | `image:` trỏ về image sẵn có |
+| Build lại 3 image (câu hỏi 3) | ≤ 500 MB | Dùng chung lớp `aspnet:10.0`; lớp ứng dụng thấy ở image Alert là 14,6 MB; phần lớn là build cache của `dotnet publish`; [ước lượng rộng] |
+| Volume Postgres mới (mỗi lượt khởi động nguội) | 100–200 MB | Cụm mới + 4 database + WAL; [ước lượng] |
+| Volume RabbitMQ mới | ≤ 30 MB | [ước lượng] |
+| Dữ liệu chạy (`readings` tối đa ~44 000 dòng trong 2 giờ, 1 phút / chu kỳ) | ≤ 20 MB | 364 dòng / phút; [ước lượng] |
+| Log container | ≤ 100 MB | Log driver là `local` (mặc định xoay vòng), log Information ít |
+| Kết quả Playwright trong `.tmp/` | ≤ 200 MB | `trace` và `video` tắt, chụp màn hình khi lỗi |
+| **Tổng, 3 lượt khởi động nguội** | **≤ khoảng 1,5 GB** | Dự kiến còn ≥ 6,0 GB |
+
+**Điểm DỪNG:** đo trước và sau mỗi giai đoạn và mỗi lần build. Trống **dưới 5,5 GB** thì tạm dừng và báo trước khi bước tiếp. Trống **dưới 5 GB** thì DỪNG ngay (quy tắc 11). Lưu ý VHDX chỉ phình chứ không tự co, nên dung lượng đã phình không trở lại kể cả khi xóa volume.
+
+## 3. Kịch bản và tiêu chí đạt (đặt trước khi chạy)
+
+Tài khoản thử chỉ `e2e-*@test.invalid`. Đếm rò rỉ log **trong** container trước khi dừng hay tạo lại (`.tmp/leak.sh`, có đối chứng dương, thêm mẫu token WAQI cho `ingestion-worker`). Bất kỳ tiêu chí nào trượt: ghi bằng chứng, **DỪNG**, không sửa tại chỗ (câu hỏi 5).
+
+### a. Khởi động nguội
+
+**a1. Mọi thứ cùng lúc, volume rỗng.** T0 ngay trước `up -d --no-build`. Trình lấy mẫu mỗi 250 ms: `/health` của 5 cổng, trạng thái và `StartedAt` của 10 container, `pg_isready` qua TCP lẫn socket. Lặp 3 lần với volume mới (giả thuyết H1 là tranh chấp thời gian; câu hỏi 2).
+
+| Mã | Tiêu chí | Ngưỡng |
+|---|---|---|
+| a1.1 | Cả 5 `/health` trả 200 | ≤ 120 s từ T0, cả 3 lần; báo thời gian từng service |
+| a1.2 | Không container nào thoát | 0 lần `Exited` trong 180 s; lặp cả 3 lần |
+| a1.3 | Init script chạy đúng | Đủ 4 database; đủ bảng theo từng bootstrapper |
+| a1.4 | Hàng đợi sẵn sàng | 4 queue (`alert-measurement-recorded`, `environmental-measurement-recorded`, `notification-alerts`, `notification-user-subscriptions`) đều có ≥ 1 consumer |
+| a1.5 | Chu kỳ Ingestion đầu tiên không mất | Log `364 published` **và** `environmental_db.readings = 364` **và** `alert_db.region_readings = 364` sau chu kỳ 1 (giả thuyết H2) |
+
+**a2. Postgres chưa sẵn sàng.** RabbitMQ chạy, Postgres dừng, bật 4 service dùng DB bằng `--no-deps`. Đo từng service: còn sống hay thoát (mã, thời điểm, số dòng FTL); bật Postgres; đo có tự phục hồi không.
+**Đạt:** service tự về `/health` 200 / consumer gắn lại ≤ 60 s sau khi Postgres healthy, không cần thao tác tay. **Dự đoán từ đọc mã, sẽ đo:** bootstrapper không có retry và compose không có `restart:`, nên service có thể thoát và nằm im (rủi ro R4). Nếu đúng thì đó là phát hiện, không sửa ở lượt này.
+
+**a3. RabbitMQ chưa sẵn sàng.** Postgres chạy, RabbitMQ dừng, bật 5 service MassTransit bằng `--no-deps`; bật RabbitMQ sau 60 s.
+**Đạt:** 0 service thoát; 4 queue có consumer ≤ 60 s sau khi broker healthy; chu kỳ Ingestion kế tiếp publish đủ 364; báo hành vi của chu kỳ lúc broker sập (lỗi ghi log hay treo).
+
+**a4. Gateway trước backend.** Chỉ bật Gateway khi 3 backend chưa chạy (`--no-deps`).
+**Đạt:** route trả 502 / 503 ProblemDetails không lộ host; bật backend xong route chạy ≤ 15 s, không restart Gateway.
+
+### b. Luồng thật Ingestion → giao diện
+
+Chế độ `Simulated`, `INGESTION_POLL_INTERVAL=00:01:00`.
+
+**Chuẩn bị:** tài khoản thử đăng ký Hà Nội qua API với **đúng 2 luật** `aqi-unhealthy`, `respiratory-risk`. Lý do (đọc công thức simulator): `uv-very-high` tự kích hoạt ở mọi vùng khoảng 9–15 giờ (UTC+7) vì `uv = 11·sun·(0,9..1)`, nên đăng ký mọi luật sẽ làm sai số đếm. Với Hà Nội, `pm25 ≤ 52,4` nên AQI < 151, và `humidity ≤ 82,7` < 85, nên hai luật này **không thể** tự kích hoạt: mọi lần raise đều do kịch bản. Tiền điều kiện kiểm trong DB: Hà Nội không có `active_alerts` cho hai luật này.
+
+**Kích hoạt:** tạo lại `ingestion-worker` với `Ingestion__Scenario__Region=hanoi`, `Values__aqi=162`, `Values__humidity=92` qua biến shell. Worker chạy chu kỳ ngay khi khởi động, đó là T0. Không có lệnh `publish-event`.
+
+**Đo từng chặng** (thăm dò phía client, cùng một đồng hồ, độ phân giải khoảng 300 ms như các đợt trước; `occurred_at` / `since` của Alert bằng thời điểm số đo nên **không** dùng để đo độ trễ):
+
+| Chặng | Điểm đo |
+|---|---|
+| L1 Ingestion → Environmental | Xuất hiện `readings` Hà Nội, `source='scenario'` |
+| L2 → Alert | Xuất hiện 2 dòng `active_alerts` |
+| L3 → Notification | 2 dòng `notifications` |
+| L4 → MailHog | 2 mail tới đúng địa chỉ |
+| L5 → Giao diện | Huy hiệu = 2, trang `/notifications` 2 dòng (Playwright, tab đang hiện) |
+
+| Mã | Tiêu chí đạt |
+|---|---|
+| b1 | `current` Hà Nội qua Gateway: `aqi=162`, `humidity=92`, `source=scenario` |
+| b2 | `alert_events` đúng 2 dòng `raised` (đúng 2 luật) |
+| b3 | Đúng 2 thông báo, đúng 2 mail, nội dung đúng luật / vùng / giá trị |
+| b4 | Huy hiệu hiện trong ≤ 75 s kể từ khi có dòng `notifications` (chu kỳ thăm dò 60 s) |
+| b5 | **Không trùng:** sau ≥ 5 chu kỳ tiếp (Ingestion publish lặp thật), vẫn 2 `raised`, 2 thông báo, 2 mail; `last_seen` có tăng (chứng minh Alert thật sự nhận) |
+| b6 | Mọi queue về 0, không có `_error` mới |
+| b7 | L1–L4 mỗi chặng báo min / trung vị / max; **tổng L1–L4 ≤ 15 s** ở lần đo chính, ngưỡng đặt rộng vì chưa từng đo |
+| b8 | Tắt kịch bản (tạo lại worker không biến): 2 dòng `resolved`, 0 mail mới, 0 event ra bus (đúng thiết kế chưa có `AlertResolved`) |
+
+Lặp b1–b4 trên Edge và Chrome (câu hỏi 7).
+
+### c. Bản đồ và chi tiết vùng dùng dữ liệu Ingestion
+
+Sau ít nhất 2 chu kỳ. Đối chiếu ba tầng, nguồn `simulated`:
+
+| Mã | Tiêu chí đạt |
+|---|---|
+| c1 | `GET /api/environmental/map`: 28 vùng; `GET regions/{slug}/current`: 28 × 13 = 364 metric, `value` khác null, `stale=false` |
+| c2 | 364/364 khớp `environmental_db.readings` mới nhất và `alert_db.region_readings` (cách đối chiếu 3c) |
+| c3 | Giao diện `/`: 28 `.marker-aqi`, bảng 28 liên kết |
+| c4 | `/regions/<slug>` cho cả 28 vùng: đủ 13 metric, giá trị hiển thị khớp API (theo số lẻ của `GET metrics`) |
+| c5 | History có điểm từ ≥ 2 chu kỳ; biểu đồ vẽ được |
+| c6 | CSP 0 vi phạm trên các trang đã mở |
+
+### d. Chịu lỗi
+
+Mỗi ca dùng **vùng mới** có `BasePm25` thấp (Đà Nẵng, Đà Lạt), vì kịch bản chỉ một vùng một lúc và để không vướng cooldown 60 phút. Tiêu chí "không mất, không trùng" đo trên đúng số mail / thông báo kỳ vọng.
+
+**d1. RabbitMQ dừng 60 s.** Người dùng đăng ký Đà Nẵng; dừng `rabbitmq`; trong lúc dừng tạo lại `ingestion-worker` với kịch bản `danang` (`--no-deps`) và đổi một subscription qua API; sau 60 s bật lại.
+
+| Mã | Tiêu chí đạt |
+|---|---|
+| d1.1 | 0 container thoát; `/health` của 5 cổng ghi lại mỗi giây (không đòi 200 trong lúc sập, chỉ báo) |
+| d1.2 | 4 queue có consumer lại ≤ 60 s sau khi broker healthy, không restart service |
+| d1.3 | Subscription đổi lúc sập: API 200; đồng bộ xong ≤ 90 s sau khi broker về (3c đo 54,9 s) |
+| d1.4 | Đà Nẵng: đúng 2 `raised`, 2 thông báo, 2 mail; sau ≥ 3 chu kỳ vẫn 2 |
+| d1.5 | Không có `_error` mới; Identity `published_version = version` cho mọi user |
+
+**d2. Dừng `notification-worker`, rồi bật lại.** Dừng; chạy kịch bản `dalat`; đợi Alert raise.
+
+| Mã | Tiêu chí đạt |
+|---|---|
+| d2.1 | Queue `notification-alerts` giữ đúng 2 message khi worker tắt |
+| d2.2 | Bật lại: backlog về 0 ≤ 30 s; đúng 2 thông báo, 2 mail; sau ≥ 3 chu kỳ vẫn 2 |
+| d2.3 | Ingestion, Alert, Environmental không bị ảnh hưởng (số dòng tăng đều 364 / chu kỳ) |
+
+**d3. Dừng `gateway`** (Playwright, đang đăng nhập, ở `/notifications`).
+
+| Mã | Tiêu chí đạt |
+|---|---|
+| d3.1 | Thao tác khi Gateway tắt hiện đúng `Could not reach the server. Check your connection and try again.` trong `role="alert"` |
+| d3.2 | **Không đăng xuất:** không chuyển `/login` hay `/session-ended`, `ew.session` giữ nguyên, qua ≥ 1 chu kỳ thăm dò (75 s) |
+| d3.3 | Huy hiệu không về 0 |
+| d3.4 | Bật lại: thao tác kế tiếp thành công không cần đăng nhập; thăm dò chạy lại ≤ 75 s; 0 lần `POST /auth/refresh` thừa |
+
+### e. Dừng sạch
+
+Thứ tự khuyến nghị, từng lệnh `stop` một, đo thời gian và mã thoát:
+
+`frontend` → `gateway` → `ingestion-worker` (nguồn dữ liệu trước) → `alert-worker` → `environmental-api` → `identity-api` → `notification-worker` (nhận cuối từ hai service trên) → `mailhog` → `rabbitmq` → `postgres`.
+
+| Mã | Tiêu chí đạt |
+|---|---|
+| e1 | Mọi service ứng dụng mã 0, mỗi service ≤ 10 s; 0 lần mã 137 |
+| e2 | `mailhog` báo riêng: hôm nay đã thấy `Exited (2)` khi dừng, không tính là trượt nhưng phải ghi lại |
+| e3 | Bật lại đúng thứ tự: số dòng, queue, `published_version` giữ nguyên; không có mail mới |
+| e4 | **Đối chứng** (chỉ báo, không có đạt / trượt): dừng đồng loạt, đếm mã 137 để xác nhận bài học cũ còn đúng |
+
+### f. Chế độ Live
+
+Chỉ kiểm nếu có mạng. WAQI là tùy chọn: kiểm set / not-set **trong container**, chỉ in kết quả; không đọc `.env`.
+
+- Bước đầu: `--smoke hanoi` (không publish).
+- Một chu kỳ `INGESTION_MODE=Live`, giữ `PollInterval` mặc định 15 phút (56 request Open-Meteo / chu kỳ, trong quota 10 000 / ngày).
+
+| Mã | Tiêu chí đạt |
+|---|---|
+| f1 | 364 published; phân bố `source` chỉ gồm `open-meteo`, `waqi`, `simulated-noise`, `simulated-fallback`; `noise` là `simulated-noise` |
+| f2 | Báo số metric `simulated-fallback` (lớn thì nêu rõ, vì đó là dữ liệu giả có thể gây cảnh báo giả, `ingestion-design` §5.2) |
+| f3 | Đếm token WAQI trong log, trong container: 0 (có đối chứng) |
+
+**Không kiểm được thì ghi "bỏ qua" kèm lý do cụ thể** (không có mạng, Open-Meteo lỗi toàn bộ). Không có WAQI thì vẫn chạy, ghi rõ `aqi` chỉ từ Open-Meteo.
+
+### Thứ tự thực hiện (DỪNG sau mỗi giai đoạn)
+
+| Giai đoạn | Nội dung | Thời gian ước |
+|---|---|---|
+| Bước 2 | Viết `.tmp/st.sh`, override, trình lấy mẫu, spec Playwright; dry-run | 45 phút |
+| 3a | Baseline, a1 (×3), a2–a4 | 45 phút |
+| 3b | b, c | 45 phút |
+| 3c | d1, d2, d3 | 45 phút |
+| 3d | e, f, leak, dọn, `diff` baseline | 30 phút |
+
+## 4. Rủi ro, chưa kiểm, câu hỏi mở
+
+### 4.1 Giả thuyết cần đo (đọc mã, chưa chạy)
+
+| # | Nội dung | Nguồn | Hậu quả nếu đúng | Được đo ở |
+|---|---|---|---|---|
+| H1 | Với volume rỗng, `pg_isready` không có `-h` đi qua unix socket, nên có thể báo sẵn sàng khi Postgres còn ở server tạm của bước init (không nghe TCP). Service khởi động sớm sẽ lỗi kết nối | compose, cơ chế image `postgres` | Lỗi khởi động nguội ngắt quãng (kết hợp R4: nằm im) | a1, 3 lần |
+| H2 | Ingestion chỉ chờ RabbitMQ và chạy chu kỳ **ngay khi khởi động**; Alert / Environmental bootstrap DB trước khi gắn queue. RabbitMQ bỏ âm thầm message không có binding, nên chu kỳ đầu có thể mất một phần | `IngestionWorker`, `depends_on`, bài học `Mandatory` ở đồng bộ subscription | Bản đồ trống tới 15 phút sau lần triển khai đầu (chu kỳ mặc định). Chỉ lần đầu: queue durable còn lại về sau | a1.5 |
+| H3 | Tương tự với `AlertTriggered`: Notification chưa có queue thì mất, và Alert không raise lại vì `active_alerts` đã có | `AlertProcessingService` | Mất cảnh báo trong đợt đó, chỉ lần triển khai đầu | a1, chỉ gián tiếp: lúc đó chưa có người đăng ký nên không có thông báo để so; so số `raised` với số event Notification ghi log đã nhận. Không đo được tất định thì ghi [chưa kiểm] |
+| H4 | Publish trong lúc broker sập có thể treo chu kỳ thay vì báo lỗi | `IngestionCycle` chưa có timeout publish riêng | Cả chu kỳ bị treo tới khi broker về; timestamp cũ một chút | a3, d1 |
+
+### 4.2 Rủi ro đã biết
+
+| # | Rủi ro | Cách xử lý trong kế hoạch |
+|---|---|---|
+| R1 | Ingestion ghi 364 readings / chu kỳ. Chạy trên project chính là đổi baseline ngay lập tức | Phương án A; `ingestion-worker` chính giữ `Exited`, kiểm `FinishedAt` |
+| R2 | Alert không chặn timestamp tương lai | Kế hoạch không publish tay. Đo lệch đồng hồ máy chủ ↔ VM Docker đầu 3a và báo |
+| R3 | Baseline có alert đang hoạt động Delhi / Lahore / Dhaka | Nằm ở volume chính, không chạm. Trong project test, simulator tự raise lại ở ba vùng này (`BasePm25` 95 / 110 / 85); không ai đăng ký, nên 0 mail; **không** so số alert với baseline |
+| R4 | Không có `restart:` nào, trong khi `CLAUDE.md` (quyết định 2) viết "container sẽ crash + restart". Bootstrapper không retry | Đo ở a2. Sai lệch tài liệu / cấu hình sẽ được báo, không tự đổi |
+| R5 | Khoảng hở Alert: `active_alerts` ghi trước, publish sau, không có outbox. Publish lỗi thì retry MassTransit thấy alert đã active nên không raise lại: event mất | Không tạo được tất định từ ngoài; [chưa kiểm]; ghi vào báo cáo (câu hỏi 6) |
+| R6 | VM Docker chỉ 3,74 GiB, 10 container cùng chạy, Server GC với 12 CPU | `docker stats` mỗi 5 s; `OOMKilled` hoặc > 90 % thì DỪNG |
+| R7 | `support.ts` viết cứng `envirowatch-postgres` | Thêm biến `E2E_PG_CONTAINER`, mặc định giữ nguyên (câu hỏi 4) |
+| R8 | Hạn mức Gateway chung một IP từ host | Nâng qua biến shell như 3c; hạn mức mặc định đã kiểm riêng ở Gateway 3b và frontend B10 |
+| R9 | Giờ chạy ảnh hưởng dữ liệu mô phỏng (`uv-very-high` ban ngày) | Đăng ký đúng 2 luật, vùng chọn theo công thức |
+| R10 | `docker compose up` trên project chính tạo lại container Postgres (đã ghi trong `CLAUDE.md`), làm `FinishedAt` mất giá trị đối chiếu | Dùng `docker start`, không `compose up`, cho hạ tầng chính |
+
+### 4.3 [chưa kiểm] sau khi hoàn thành kế hoạch này
+
+- Kết quả ghép file compose chỉ kiểm qua `--dry-run` và `docker inspect` (không dùng `docker compose config`).
+- SMTP thật, TLS, nhiều instance, triển khai ngoài máy dev.
+- Chạy dài (retention, tăng trưởng `readings`, rò bộ nhớ theo ngày).
+- Chu kỳ mặc định 15 phút trong toàn luồng (kế hoạch dùng 1 phút, trừ Live).
+- Khôi phục sau sập Postgres giữa lúc chạy (chỉ có khởi động khi Postgres chưa có, a2); có thể thêm nếu muốn.
+- Firefox, Safari; mất mạng thật giữa trình duyệt và Gateway (d3 chỉ dừng container).
+- R5 nói trên.
+
+### 4.4 Câu hỏi mở (mỗi câu có đề xuất mặc định)
+
+1. **Dừng stack chính trong suốt đợt kiểm (phương án A)?** Mặc định: **có**.
+2. **Cho phép ngoại lệ quy tắc 11: xóa volume của riêng project test** (`envirowatch-st_postgres-data` + volume ẩn danh, qua `.tmp/st.sh` có cờ riêng)? Cần cho 3 lượt a1 trên volume sạch. Mặc định: **có, chỉ project `envirowatch-st`, in tên + dung lượng trước khi xóa**. Nếu không: mỗi lượt dùng một project mới (`-st1`, `-st2`, `-st3`), tốn thêm khoảng 500 MB, volume để lại cho chủ dự án tự xóa.
+3. **Build lại 3 image cũ hơn HEAD với tên `envirowatch-st-*`?** Mặc định: **có** (dự toán ≤ 500 MB, không đè image chính).
+4. **Thêm spec `frontend/e2e/s*.spec.ts` và biến `E2E_PG_CONTAINER` trong `support.ts`** (commit riêng)? Mặc định: **có**, giá trị mặc định giữ nguyên hành vi spec cũ.
+5. **Khi kịch bản phát hiện lỗi (H1–H4, R4): dừng báo cáo, hay sửa luôn?** Mặc định: **dừng, báo bằng chứng, chờ quyết**; không sửa trong đợt kiểm.
+6. **R5 (mất `AlertTriggered` khi publish lỗi sau khi đã ghi DB):** có đưa vào phạm vi sửa sau đợt này không? Mặc định: **ghi vào giới hạn đã biết**, quyết sau.
+7. **Trình duyệt:** Mặc định: b1–b4 và d3 trên **Edge và Chrome**; các ca khác chỉ Edge.
+8. **Có chạy f (Live) không?** Mặc định: **có, một chu kỳ**, bỏ qua kèm lý do nếu không có mạng.
+9. **Ngưỡng đặt trước** (a1.1 120 s, b7 15 s, d1.2 60 s, d2.2 30 s) là ước lượng rộng vì chưa từng đo. Mặc định: **giữ nguyên, không nới sau khi thấy số**; trượt thì báo.
+10. **Giữ log / kết quả Playwright trong `.tmp/` sau khi xong để đối chiếu?** Mặc định: **giữ tới khi chủ dự án duyệt báo cáo**, rồi dọn đúng file đã tạo.
