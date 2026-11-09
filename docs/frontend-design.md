@@ -1,6 +1,6 @@
 # EnviroWatch — Thiết kế Frontend Vue 3 + Vite
 
-Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), Bước 2b-2 xong (§14), chờ duyệt trước 3a.
+Ngày viết: 2026-11-09. Trạng thái: **đã duyệt (quyết định ở §10, "Đã chốt")**; Bước 2a xong (§12), Bước 2b-1 xong (§13), Bước 2b-2 xong (§14), Bước 3a xong (§15), chờ duyệt trước 3b.
 Nguồn sự thật về API: `docs/frontend-handoff.md`; tài liệu này không lặp lại hợp đồng API, chỉ dẫn chiếu theo số route (R1–R25) và số mục.
 
 | Nhãn | Nghĩa |
@@ -1026,3 +1026,103 @@ Lần chạy đầu có 91 đột biến, 6 sống:
 - **uPlot chưa vẽ thật**, Leaflet chưa có bố cục, tile OSM với Referer `localhost`.
 - **`FakeIdentity` chưa đối chiếu service thật.**
 - **Firefox, Safari:** không có trên máy.
+
+---
+
+## 15. Kết quả Bước 3a (2026-11-09)
+
+Build và chạy chỉ image frontend. **Chưa chạy e2e, chưa mở trình duyệt, chưa gọi Gateway từ frontend.** CSP mới được đọc từ header, chưa được trình duyệt áp (B12 ở 3b).
+
+### 15.1 Commit sửa nhỏ trước 3a
+
+`cb0bc2f`: hộp thư không tự thu lại khi số chưa đọc tăng; hiện nút "N new notifications — Refresh" trong vùng `aria-live="polite"`, danh sách chỉ đổi khi người dùng bấm (§14.8). **763 test xanh** (751 + 12). 11 đột biến, 11 đỏ (tự thu lại, không có `aria-live`, nút không làm mới, đếm sai N theo 4 cách, không xóa nút, không chuyển focus, sai số nhiều, không hiện nút); SHA-256 không đổi.
+
+### 15.2 Baseline trước 3a
+
+| Hạng mục | Giá trị |
+|---|---|
+| Container | Chỉ `postgres` chạy; 8 container còn lại đã dừng |
+| Ổ C | 6,18 GB (trên ngưỡng 5,6) |
+| `docker system df` | Images 9 / 1,945 GB; Containers 9; Volumes 2 / 437,7 MB; Build cache 19 / 676,3 MB |
+| `identity_db` | 0 user, 0 subscription, 0 refresh token, 0 API key, 0 throttle |
+| `notification_db` | 0 thông báo, 0 delivery, 0 sync state, 3 subscription (0 bật) |
+| `alert_db` | 3 / 3 / 364 |
+| `environmental_db` | 3276 dòng, mới nhất 2026-11-07 13:53:21 |
+| Queue RabbitMQ | **Không đọc được:** RabbitMQ đang dừng, và 3a không chạm service khác |
+
+Bốn database sau 3a: **không đổi**.
+
+### 15.3 Build
+
+| Hạng mục | Giá trị |
+|---|---|
+| Lệnh | `docker compose build frontend`, không đụng image khác |
+| Thời gian | 62 s |
+| `npm ci --ignore-scripts` trên Alpine | **Chạy được**: 128 package, 21 s |
+| Image | `envirowatch-frontend:latest`, **90,8 MB**, **12 layer**, `USER 101`, `EXPOSE 8080` |
+| Ổ C trước / sau build | 6,181 / 6,181 GB |
+| `docker system df` sau | Images 2,036 GB (+91 MB), Build cache 1,191 GB (+515 MB) |
+
+### 15.4 Container
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Tiến trình | uid 101 (`nginx`), không root, nghe 8080 |
+| `GET /` | 200 |
+| `GET /regions/xyz` | 200, thân giống hệt `index.html` |
+| `GET /health` | 200 |
+| `GET /assets/nope.js` | 404, không phải `index.html` |
+| CSP | **10 / 10 chỉ thị khớp §6.1**, không có chỉ thị thừa, không có `unsafe-` |
+| `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` | Đúng trên 6 đường đã thử, kể cả 404. `Referrer-Policy` = `strict-origin-when-cross-origin` |
+| Cache | `index.html` và route SPA `no-cache`; asset có hash `immutable`; `/health` `no-store` |
+| Nguồn duy nhất của origin | `connect-src` = `http://localhost:5000`, bundle chứa đúng giá trị đó 1 lần; log build cho thấy cả bước kiểm và bước `sed` dùng cùng ARG |
+| Đối chứng ARG | Build thử trong `.tmp/` với `VITE_API_BASE_URL=http://api.invalid:1234`: bundle có giá trị mới 1 lần, giá trị mặc định 0 lần; `sed` cho `connect-src` tương ứng. `__API_ORIGIN__` còn lại trong image: 0 |
+| Restart ×2 | Đều 200 |
+| Log | 0 `[emerg]`, `[alert]`, `[crit]`, `[error]`, `[warn]` |
+
+### 15.5 Quét bí mật
+
+| Quét | Image | Đối chứng (bản sao trong `.tmp/`, chèn chuỗi thử) |
+|---|---|---|
+| `JWT_` | 0 | 4 |
+| `INTERNAL_API` | 0 | 2 |
+| `WAQI` | 0 | 2 |
+| `eyJ` | 0 | 1 |
+| `ewr_` | 0 | 1 |
+| `ewk_` | 0 | 1 |
+| 39 tên biến của `.env.example` | 0 | 39 / 39 |
+| File `.env*` trong toàn image | 0 | 1 |
+| `*.map` | 0 | 1 |
+
+Tầng build không có trong image: `/app` không tồn tại, không có `node`, `npm`.
+
+### 15.6 Bundle trong image
+
+JS ban đầu (entry và chunk `modulepreload`): 130,37 KB, **47,68 KB gzip** (zlib mức 9) so với 48,23 KB `vite build` báo ở 2b-2. Chênh là do cách đo và thay đổi nhỏ của commit `cb0bc2f`.
+
+### 15.7 Rò rỉ log
+
+Log của container frontend (219 dòng, gồm các URL `/login?redirect=...`, `/session-ended?redirect=...`):
+
+| | Email | `eyJ` | `ewr_` | `ewk_` | `password=` | `redirect=` nhạy cảm |
+|---|---|---|---|---|---|---|
+| Container thật | 0 | 0 | 0 | 0 | 0 | 0 (có 2 `redirect=`, chỉ là đường dẫn) |
+| Đối chứng (container tạm, cổng 5199, đã tự xóa) | 1 | 1 | 1 | 1 | 1 | 1 |
+
+Đối chứng cho thấy nginx **có** ghi query string vào log; vì vậy thiết kế không đưa email hay token lên URL. Log của container thật không bị bẩn bởi chuỗi đối chứng.
+
+### 15.8 Trái dự đoán
+
+1. **nginx không nén.** JS đi trên đường truyền là bản gốc: entry 69.896 byte, không có `Content-Encoding`. JS ban đầu thực tế khoảng **130 KB**, không phải 48 KB. Ngân sách 80 KB gzip đạt theo cách đo, nhưng trình duyệt chưa nhận được lợi ích đó. Đề xuất: thêm `gzip on` cho JS / CSS vào `default.conf` (chưa làm vì ngoài phạm vi; sửa phải build lại image).
+2. **Ổ C không đổi** dù dự đoán mất khoảng 550 MB. Dữ liệu tăng nằm trong ổ ảo của Docker, vốn còn chỗ trống, nên không hiện ra ở ổ C; `docker system df` tăng khoảng 606 MB. Build tiếp có thể làm ổ ảo phình và ổ C giảm đột ngột.
+3. **`/nope.js` ở gốc trả 200 `index.html`.** Chỉ `/assets/*` có `=404`. File thiếu có đuôi ở gốc rơi vào SPA fallback. Hiện vô hại vì mọi file build đều nằm trong `/assets/`.
+4. **Image 90,8 MB**, lớn hơn ước lượng 65 MB ở §7.4.
+5. Log có một dòng thông tin `10-listen-on-ipv6-by-default.sh: info: can not modify /etc/nginx/conf.d/default.conf`: vô hại, do file cấu hình của dự án thay file mặc định.
+
+### 15.9 Trạng thái cuối
+
+Ổ C: **6,18 GB**. `envirowatch-frontend` **đang chạy** ở cổng 5173 cho 3b; `envirowatch-postgres` **đang chạy**. Đã dừng: `gateway`, `identity-api`, `environmental-api`, `notification-worker`, `ingestion-worker`, `alert-worker`, `rabbitmq`, `mailhog`. Không recreate container nào khác, không prune.
+
+### 15.10 Vẫn **[chưa kiểm]**
+
+CSP do trình duyệt áp (B12, điều kiện của Q9); toàn bộ e2e B1–B15; uPlot vẽ thật; Leaflet có bố cục; tile OSM; `FakeIdentity` so với service thật; queue RabbitMQ.
