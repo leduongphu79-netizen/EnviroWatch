@@ -320,7 +320,7 @@ dotnet build
 dotnet test
 ```
 
-Số test .NET (đếm lại 2026-11-09, tất cả xanh; tổng **1821**), cộng frontend (`npm test`, chạy lại 2026-11-09): **tổng 2643**.
+Số test (đếm lại 2026-12-01 bằng đúng lệnh của CI, `--configuration Release`): .NET **1821**, frontend **829** (27 file), **tổng 2650**.
 
 | Project | Số test | Cần chạy sẵn |
 |---|---|---|
@@ -331,9 +331,31 @@ Số test .NET (đếm lại 2026-11-09, tất cả xanh; tổng **1821**), cộ
 | `EnviroWatch.Environmental.Api.Tests` | 245 | `postgres` |
 | `EnviroWatch.Alert.Worker.Tests` | 72 | `postgres`, `rabbitmq` |
 | `EnviroWatch.Ingestion.Worker.Tests` | 122 | không |
-| `frontend` (Vitest, không thuộc `dotnet test`) | 822 | không |
+| `frontend` (Vitest, không thuộc `dotnet test`) | 829 | không |
 
 Mọi test dùng database / vhost riêng và tự dọn, không chạm dữ liệu của service đang chạy.
+
+### CI (`.github/workflows/ci.yml`, commit `0f80da6`)
+
+- **Trigger:** push và pull request vào `main`, cộng `workflow_dispatch` (chạy tay). `permissions: contents: read`, `concurrency` hủy lượt cũ cùng ref.
+- **Job .NET** (timeout 40 phút):
+  - service `postgres:16-alpine` và `rabbitmq:3.13-management-alpine`, có health check, map 5432 / 5672 / 15672;
+  - SDK lấy từ `global.json`; Node 24 cho `JsToFixedParityTests`;
+  - restore → build Release → `dotnet test` Release với logger trx, upload `.trx` khi fail.
+- **Job frontend** (timeout 15 phút): `npm ci --ignore-scripts`, typecheck, `npm test`, build. **Không** chạy Playwright.
+- **Thông tin đăng nhập trong CI:** `postgres` / `postgres` và `guest` / `guest` là giá trị test **viết cứng** trong fixture
+  (`PostgresTestDatabase`, `RabbitMqTestVirtualHost`, `SubscriptionSyncCrossCheckTests`), không đọc `.env`. Test tự sinh khóa JWT, không cần secret.
+  ⚠️ **Production phải đổi mật khẩu Postgres và tài khoản RabbitMQ, không dùng `guest`.**
+- **Mô phỏng cục bộ (2026-12-01)** chạy đúng các lệnh trên postgres / rabbitmq của compose, stack ứng dụng vẫn chạy:
+  - .NET restore 1,9 s (cache ấm), build 19,1 s (tăng dần); test cả solution 3 lượt: 134,7 s / 77,6 s / 112,2 s.
+  - **Chỉ lượt 2 xanh trọn 1821.** Lượt 1 và 3 đỏ 3 và 5 test, mọi lỗi đều là **timeout hạ tầng** (Npgsql mở kết nối / đọc stream; Management API RabbitMQ quá 15 s), không có assertion sai, mỗi lượt một test khác.
+    Chạy riêng từng test đỏ 3 lần đều xanh (< 1 s). Nghi do Docker Desktop nghẽn khi 4 project song song cùng stack đang chạy (suy luận).
+    Nếu runner GitHub cũng đỏ kiểu này: thêm `-m:1` cho bước test (chạy tuần tự từng project), không skip test.
+  - Frontend: `npm ci` 22,5 s, typecheck 4,6 s, test 10,5 s (829/829), build 5,7 s.
+  - Test đỏ vì timeout **để lại database `*_test_<guid>` và vhost `envirowatch-test-<guid>`** (không kịp dọn). Sau lượt đỏ phải dọn tay bằng tên đúng mẫu đó.
+  - Mỗi lượt test ghi dữ liệu vào `docker_data.vhdx` của Docker Desktop (không tự co): ổ C giảm khoảng 1,4 GB qua 3 lượt. Đo ổ C trước khi chạy nhiều lượt.
+- **Chỉ kiểm được sau khi push:** cú pháp và schema theo GitHub Actions (đã kiểm YAML bằng parser tập con, không có `actionlint`), culture Invariant và múi giờ UTC của runner,
+  xuống dòng LF (không có `.gitattributes`), thời gian build nguội, độ ổn định trên runner 4 vCPU.
 
 ## Alert Service (Phase 1 — đã xong)
 
@@ -736,7 +758,7 @@ Thiết kế + quyết định + kết quả: `docs/subscription-sync-design.md`
 - **TODO:**
   - **BẮT BUỘC trước SMTP thật hoặc triển khai công khai:** xác minh email (snapshot thêm `EmailVerified`, cần thêm route ở Gateway; thiết kế §7 phương án b).
   - Liên kết hủy đăng ký trong mail (trang `/subscriptions` của frontend đã có).
-  - CI (`.github/workflows/ci.yml`) chạy `dotnet test` cả solution nhưng không khai báo `postgres` / `rabbitmq` nên có thể đỏ: thêm service hoặc phân nhóm test (Phase 3).
+  - ~~CI không khai báo `postgres` / `rabbitmq`~~ **đã xử lý 2026-12-01** (`0f80da6`): service container + job frontend (mục CI). Còn: xác nhận xanh trên GitHub sau khi push.
   - Phase 3: health check riêng báo Degraded khi backlog tồn tại quá một ngưỡng thời gian.
 - **Bài học vận hành:**
   - Khi environmental-api tắt, số đo tay vào queue durable `environmental-measurement-recorded` và tạo backlog (3b để lại 21 message). Dùng `tools/publish-event.mjs alert|composite`
@@ -798,7 +820,7 @@ Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đ
 
   ⚠️ `envDir` là `frontend/`: **không bao giờ** trỏ về `.env` gốc (mọi `VITE_*` đi thẳng vào bundle).
 - **Chạy:** dev `cd frontend && npm run dev` (`strictPort`: cổng 5173 bận thì báo lỗi, không nhảy cổng khác). Docker `docker compose up -d frontend` (thêm `--build` khi đổi mã); service không có `depends_on`, Gateway phải được bật riêng.
-- **Test:** `npm test` (**822** test, 26 file), `npm run typecheck` (vue-tsc), `npm run build`. JS ban đầu trên đường truyền 47,65 KB gzip (130,37 KB chưa nén); image 90,8 MB.
+- **Test:** `npm test` (**829** test, 27 file, đếm 2026-12-01), `npm run typecheck` (vue-tsc), `npm run build`. JS ban đầu trên đường truyền 47,65 KB gzip (130,37 KB chưa nén); image 90,8 MB.
 - **E2E (Playwright, 39 test / 29 file, gồm `s01`–`s07` chỉ chạy với `E2E_PG_CONTAINER=envirowatch-st-postgres`, không nằm trong `dotnet test`):** `cd frontend && npx playwright test e2e/<spec>`, `E2E_CHANNEL=chrome` để đổi trình duyệt. Cần stack chạy (frontend, gateway, identity-api, environmental-api, notification-worker, postgres, rabbitmq, mailhog); dữ liệu
   chỉ `@test.invalid`, dọn theo `e2e/README.md`; đặt `TMP` / `TEMP` / `npm_config_cache` vào `.tmp/`. Lượt chức năng nâng hạn mức bằng biến shell `GATEWAY_RATE_*`; B3, B10 chạy ở hạn mức mặc định; B7 cần Identity tạm `Jwt__AccessTokenLifetime=00:01:30` và `E2E_SHORT_TOKEN=1`.
 - **Xác thực:** phiên trong `localStorage` (`ew.session`; rủi ro XSS đã chấp nhận, Q9). Làm mới **đúng một lần giữa các tab** bằng Web Locks `ew-refresh`, dự phòng hợp đồng thuê `ew.refresh.lease` (đã đo: 3 tab = 1 POST ở cả trình duyệt lẫn log Gateway).
@@ -814,6 +836,20 @@ Thiết kế + quyết định + kết quả: `docs/frontend-design.md` (§10 đ
 - **Thông báo lỗi (bài học d3, `docs/frontend-design.md` §17.12):** lỗi chỉ được xóa khi **lần tải cùng nguồn thành công** (`useFeedback.report(error, source)` + `resolve(source)`), không xóa trước khi có kết quả (tránh nhấp nháy). Lỗi của thao tác khác và thông báo 429 không bị lần tải nào xóa.
 - **Thử đột biến:** frontend 301 đột biến, 299 đỏ, 2 sống là tương đương (M22b, M18); cùng các đợt .NET đã ghi ở các mục trên (273, 267 đỏ, 6 tương đương) tổng **574 đột biến, 566 đỏ, 8 sống đều tương đương**.
 - **Đã chạy end-to-end** (Bước 3a–3c, 2026-11-09, Edge và Chrome, stack thật): 25/25 route khớp fixture, 0 lệch khóa; B1–B15 đạt; CSP 0 vi phạm trên 9 màn hình; đăng ký → cảnh báo thật → huy hiệu hai tab (54–60 s, một tab thăm dò) → mail; hộp thư so từng dòng với DB 29/29; IDOR 404 giống id không tồn tại; rò rỉ log 0 có đối chứng; dọn về đúng baseline. Trình duyệt headless; kịch bản ẩn danh và hiệu năng (`c06`) chỉ chạy trên Edge.
+
+## Ghi nguồn dữ liệu trên frontend (2026-12-01, commit `ac97e03`)
+
+Nghĩa vụ giấy phép. `frontend/src/components/DataAttribution.vue`: `<footer aria-label="Data sources">` chung mọi trang, gắn ngay sau `<main>` trong `App.vue`, đúng 3 dòng:
+
+1. Open-Meteo (link `https://open-meteo.com/`), giấy phép CC BY 4.0 (link `https://creativecommons.org/licenses/by/4.0/`); World Air Quality Index Project (link `https://aqicn.org`) và các cơ quan môi trường gốc của trạm đo.
+2. Giá trị đã được EnviroWatch xử lý: làm tròn để hiển thị, gộp trong biểu đồ lịch sử, phân loại mức.
+3. Hướng gió, điểm cháy, độ ồn **luôn** là mô phỏng; ở chế độ Simulated hoặc khi nguồn lỗi thì giá trị khác cũng mô phỏng; nhãn `source` trên từng số đo cho biết nguồn.
+
+- Link mở tab mới, `rel="noopener noreferrer"`. OpenStreetMap đã ghi nguồn trong control attribution của Leaflet (`mapController.ts`), không lặp lại.
+- ⚠️ **Không viết chữ viết tắt "WAQI" trong giao diện:** lần quét bí mật trên bundle (`docs/frontend-design.md` §15.5) dùng đúng chuỗi đó; test `attribution.test.ts` đỏ nếu có.
+- Tương phản: chữ `--muted` #5f6b7a trên `--bg` #f4f7fa = 5,05:1; link `--brand` #1f3864 = 10,80:1.
+- Test: `tests/component/attribution.test.ts` (6) + 1 trong `appShell.test.ts`. Bundle JS ban đầu +1,04 KB (+0,47 KB gzip). Không đổi CSP, không thêm package.
+- README mục *Data sources and attribution* ghi thêm các EPA gốc của trạm WAQI.
 
 ## Kiểm toàn hệ thống (Phase 3 — đã xong, 2026-11-09)
 
@@ -893,7 +929,7 @@ Kế hoạch + tiêu chí đặt trước + kết quả từng lượt: `docs/sy
 - **`restart: on-failure:20`:** khóa cấu hình xấu thử lại với khoảng giãn dần (đo được 10 lần trong 90 s). Đã xác nhận `MaximumRetryCount=20` bằng `docker inspect`; chưa kiểm hành vi khi tới trần (hơn 10 phút). `docker stop` thủ công không bị bật lại.
 - **Mã 139 còn xảy ra ở lỗi khởi động ngoài bootstrap DB:** ví dụ dừng service .NET trong lúc đang khởi động (`docs/system-test-plan.md` R11).
 - **Gateway trả 502 chậm khi backend tắt:** 2,3–4 s, chưa rõ nguyên nhân (đo ở kiểm toàn a4).
-- **Frontend chưa vào CI** (`.github/workflows/ci.yml` chỉ có .NET); e2e chạy tay.
+- **CI chưa chạy e2e:** job frontend (typecheck, Vitest, build) đã vào CI từ 2026-12-01; Playwright e2e vẫn chạy tay. CI chưa được xác nhận xanh trên GitHub; cục bộ có timeout hạ tầng chập chờn (mục CI).
 
 ## Lưu ý khi build Docker
 
@@ -925,4 +961,4 @@ build chết với `NETSDK1064: Package ... was not found`.
   (Tầng 2). Về sau: RS256, rate limit nhiều instance, TLS + HSTS, ngoại lệ CSP cho Swagger.
 - ~~Frontend Vue 3 + Vite.~~ **đã xong (Phase 2)**, mục Frontend.
 - ~~Kiểm toàn hệ thống (mọi container chạy cùng lúc).~~ **đã xong**, mục Kiểm toàn hệ thống.
-- **Còn lại:** retention `notifications` và `readings`; EF Core migrations; CI/CD (service `postgres` / `rabbitmq`, thêm frontend); README + sơ đồ kiến trúc; Swagger / OpenAPI; xuất CSV; demo script; xác minh email trước khi dùng SMTP thật; liên kết hủy đăng ký trong mail; health Degraded khi backlog; `AlertResolved` / `activeAlerts` (tùy chọn).
+- **Còn lại:** retention `notifications` và `readings`; EF Core migrations; CI: xác nhận xanh trên GitHub (service + frontend đã thêm 2026-12-01), CD; ~~README + sơ đồ kiến trúc~~ (đã có 2026-12-01); Swagger / OpenAPI; xuất CSV; demo script; xác minh email trước khi dùng SMTP thật; liên kết hủy đăng ký trong mail; health Degraded khi backlog; `AlertResolved` / `activeAlerts` (tùy chọn).

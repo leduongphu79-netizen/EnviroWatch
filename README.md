@@ -158,6 +158,10 @@ The brief asked for .NET 8. The development machines only had the .NET 10 SDK, s
 
    The other variables in `.env.example` (ports, polling interval, rate limits, cooldowns) have working defaults.
 
+   > **Production:** change the Postgres password (`POSTGRES_PASSWORD`) and the RabbitMQ account
+   > (`RABBITMQ_USER` / `RABBITMQ_PASSWORD`). Never use `guest` / `guest` or `postgres` / `postgres` outside
+   > local development and CI.
+
 3. Build and start everything:
 
    ```bash
@@ -235,8 +239,20 @@ npm run build
 End-to-end tests (Playwright, 39 tests) run against the full running stack and use the locally installed Edge or
 Chrome. See [`frontend/e2e/README.md`](frontend/e2e/README.md).
 
-.NET test counts were last recounted on 2026-11-09 (1821, all passing). Frontend: 829 tests, all passing on
-2026-12-01 (total 2650).
+Test counts were recounted on 2026-12-01: 1821 .NET + 829 frontend (27 files) = **2650**, all passing.
+
+### Continuous integration
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pushes and pull requests to `main`, and can also be
+started manually (`workflow_dispatch`). It has two jobs:
+
+- **.NET**: restore, Release build and `dotnet test` for the whole solution. Postgres 16 and RabbitMQ 3.13
+  (with the management API) run as service containers. They use the test-only credentials that are hard-coded in
+  the test fixtures (`postgres` / `postgres`, `guest` / `guest`), not values from `.env`. Node 24 is installed for
+  the `toFixed` parity tests.
+- **Frontend**: `npm ci --ignore-scripts`, typecheck, Vitest and build.
+
+Playwright e2e tests are not part of CI; they are run by hand against the full stack.
 
 ## Known limitations
 
@@ -251,8 +267,9 @@ Chrome. See [`frontend/e2e/README.md`](frontend/e2e/README.md).
 - **No "alert resolved" event or email.** The map's `activeAlerts` is always `null`.
 - **Rate limiting is in memory on a single instance.** There is no data retention yet for `readings` and
   `notifications`.
-- **CI does not cover everything.** The workflow does not start Postgres or RabbitMQ, so DB-backed tests can fail
-  there. The frontend is not in CI yet.
+- **CI does not run the Playwright e2e tests.** Under heavy local load (all test projects in parallel on Docker
+  Desktop), a few DB-backed tests occasionally time out on infrastructure, not on assertions. Each passes when it
+  is rerun alone.
 
 The full list is in `CLAUDE.md` (section *Giới hạn đã biết*).
 
