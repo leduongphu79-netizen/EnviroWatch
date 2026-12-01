@@ -227,7 +227,7 @@ dotnet test
 ```bash
 cd frontend
 npm ci --ignore-scripts
-npm test              # Vitest: 822 tests
+npm test              # Vitest: 829 tests
 npm run typecheck     # vue-tsc
 npm run build
 ```
@@ -235,7 +235,8 @@ npm run build
 End-to-end tests (Playwright, 39 tests) run against the full running stack and use the locally installed Edge or
 Chrome. See [`frontend/e2e/README.md`](frontend/e2e/README.md).
 
-Test counts were last recounted on 2026-11-09 (1821 .NET + 822 frontend = 2643, all passing).
+.NET test counts were last recounted on 2026-11-09 (1821, all passing). Frontend: 829 tests, all passing on
+2026-12-01 (total 2650).
 
 ## Known limitations
 
@@ -262,7 +263,12 @@ The full list is in `CLAUDE.md` (section *Giới hạn đã biết*).
   (<https://creativecommons.org/licenses/by/4.0/>). Open-Meteo combines data from national weather services and
   other providers. See their licence page (<https://open-meteo.com/en/license>) for the upstream credits.
 - **[World Air Quality Index Project](https://aqicn.org/)** (WAQI, aqicn.org): station AQI, used in `Live` mode
-  only, and only when a token is configured and the station is close and recent enough.
+  only, and only when a token is configured and the station is close and recent enough. Station data originates
+  from the environmental protection agencies (EPAs) that operate each monitoring station; credit goes to those
+  originating agencies as well as to the World Air Quality Index Project.
+- The web app shows these credits in a footer on every page (`frontend/src/components/DataAttribution.vue`). It
+  also states that values are processed (rounded for display, aggregated in history charts, classified into levels)
+  and which data is simulated.
 - **[OpenStreetMap](https://www.openstreetmap.org/copyright)**: base map tiles, © OpenStreetMap contributors,
   shown with attribution on the map.
 - **Simulated data.** Wildfire hotspots (`/fires`), wind direction and noise levels are **simulated** and are

@@ -67,6 +67,21 @@ describe('App shell', () => {
     wrapper.unmount();
   });
 
+  it('shows the data-source footer after main on every page, signed in or not', async () => {
+    const { wrapper, router, signIn } = await mountApp();
+
+    const footer = () => wrapper.find('footer[aria-label="Data sources"]');
+    expect(footer().exists()).toBe(true);
+    expect(wrapper.find('main + footer').exists()).toBe(true);
+
+    signIn();
+    await router.push('/other');
+    await flushPromises();
+
+    expect(footer().text()).toContain('CC BY 4.0');
+    wrapper.unmount();
+  });
+
   it('shows sign-in links when signed out and the name when signed in', async () => {
     const { wrapper, signIn } = await mountApp();
     expect(wrapper.text()).toContain('Sign in');

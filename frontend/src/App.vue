@@ -3,6 +3,7 @@ import { inject } from 'vue';
 import { useRouter } from 'vue-router';
 import { useServices } from './app/services';
 import { SessionNoticeKey } from './app/sessionNotice';
+import DataAttribution from './components/DataAttribution.vue';
 import UnreadBadge from './components/UnreadBadge.vue';
 import { useSession } from './composables/useSession';
 
@@ -47,4 +48,5 @@ async function signOut(): Promise<void> {
   <main id="main" tabindex="-1">
     <RouterView />
   </main>
+  <DataAttribution />
 </template>
