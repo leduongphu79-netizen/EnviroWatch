@@ -6,8 +6,8 @@
   ghi kèm số mục, ví dụ "(eShop §6)".
 - Về EnviroWatch: mã nguồn và `CLAUDE.md`, đã kiểm lại ngày 01/12/2026. Mỗi nhận định ghi đường dẫn dẫn chứng.
 
-**Quy ước:** chỗ nào là **suy luận** (chưa kiểm bằng code hay chạy thử) thì ghi rõ *[suy luận]*. Số liệu test lấy từ
-`CLAUDE.md` (đếm ngày 09/11/2026) và **chưa chạy lại** khi viết tài liệu này.
+**Quy ước:** chỗ nào là **suy luận** (chưa kiểm bằng code hay chạy thử) thì ghi rõ *[suy luận]*. Số ca test được đếm
+lại ngày 01/12/2026 bằng đúng lệnh của CI (`--configuration Release`).
 
 ## Kết luận
 
@@ -41,7 +41,7 @@ xử lý", không nói "nhóm làm tốt hơn Microsoft".
 | Gateway | chỉ phục vụ app di động; web đi thẳng tới service; gateway chỉ có route (eShop §7.1) | allowlist 25 route, JWT, rate limit, CORS, API key. **Ở môi trường dev, cổng 5001–5003 vẫn mở ra host nên vẫn đi vòng Gateway được**; cổng vào duy nhất chỉ là thiết kế cho production | `src/Gateway/EnviroWatch.Gateway/appsettings.json` (25 route); `docker-compose.yml` (`ports`); `CLAUDE.md` mục *Giới hạn đã biết* |
 | Phân quyền | chỉ phân biệt đã đăng nhập hay chưa (eShop §7.4) | 3 vai trò user / developer / admin; Gateway lọc theo claim, Identity kiểm lại bằng database | `Identity.Api/Data/IdentityDbBootstrapper.cs:21`; `src/Gateway/EnviroWatch.Gateway/Program.cs:55-58` |
 | Health check ở production | `/health` chỉ bật khi Development (eShop §8) | `/health` không phụ thuộc môi trường, có ở 4 host HTTP (Gateway, Identity, Environmental, Notification) và nginx của frontend. Ingestion và Alert không có HTTP nên không có `/health` | `EnviroWatch.Common/Health/HealthEndpointExtensions.cs:19-25`; `Identity.Api/Program.cs:149`, `Environmental.Api/Program.cs:63`, `Notification.Worker/Program.cs:180`, `Gateway/Program.cs:150`; `frontend/nginx/default.conf:16` |
-| Số test | 122 phương thức test .NET + 3 test Playwright, đếm `[TestMethod]`/`[Fact]`/`[Theory]` bằng grep (eShop §10) | **Cùng cách đếm:** khoảng 899 phương thức `[Fact]`/`[Theory]` .NET. **Ca test khi chạy** (mỗi dòng dữ liệu của `[Theory]` tính riêng): 1821 .NET + 822 frontend = 2643, cộng 39 test Playwright | grep ngày 01/12/2026; số ca test lấy từ `CLAUDE.md`, chưa chạy lại. Số lượng test không phải thước đo duy nhất |
+| Số test | 122 phương thức test .NET + 3 test Playwright, đếm `[TestMethod]`/`[Fact]`/`[Theory]` bằng grep (eShop §10) | **Cùng cách đếm:** khoảng 899 phương thức `[Fact]`/`[Theory]` .NET. **Ca test khi chạy** (mỗi dòng dữ liệu của `[Theory]` tính riêng): 1821 .NET + 829 frontend = 2650, cộng 39 test Playwright | grep và chạy lại ngày 01/12/2026. Số lượng test không phải thước đo duy nhất |
 
 ## 3. Những chỗ eShop hơn: nhóm nên học
 
@@ -104,5 +104,5 @@ service và tài liệu OpenAPI mà nhóm chưa có, nên đó là hai cải ti�
 | "Backend không gọi HTTP lẫn nhau" | Gateway gọi HTTP tới endpoint introspect nội bộ của Identity; các service còn lại đúng là không gọi nhau |
 | Gateway là "cổng vào duy nhất" | Chỉ đúng với thiết kế production; ở dev, cổng 5001–5003 được publish ra host |
 | Health "bật ở mọi môi trường" | Đúng, nhưng chỉ ở 4 host HTTP và nginx; Ingestion và Alert không có `/health` |
-| So 2643 test với "khoảng 122 phương thức" của eShop | Khác đơn vị đếm. Cùng cách đếm phương thức thì EnviroWatch có khoảng 899 (.NET); 2643 là số ca test khi chạy, gồm cả frontend |
+| So 2643 test với "khoảng 122 phương thức" của eShop | Khác đơn vị đếm. Cùng cách đếm phương thức thì EnviroWatch có khoảng 899 (.NET); 2650 (nay) là số ca test khi chạy, gồm cả frontend |
 | "Queue durable, message persistent (MassTransit)" ghi như đã xác nhận | Là mặc định của MassTransit, code không cấu hình; nay ghi là suy luận |

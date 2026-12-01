@@ -212,8 +212,11 @@ are never touched.
 docker compose up -d postgres rabbitmq
 dotnet restore
 dotnet build
-dotnet test
+dotnet test -m:1
 ```
+
+`-m:1` runs the test projects one after another, as CI does. Without it they run in parallel against the same
+Postgres and RabbitMQ, and on Docker Desktop that has caused occasional connection timeouts.
 
 | Project | Tests | Needs running |
 |---|---|---|
@@ -246,7 +249,8 @@ Test counts were recounted on 2026-12-01: 1821 .NET + 829 frontend (27 files) = 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pushes and pull requests to `main`, and can also be
 started manually (`workflow_dispatch`). It has two jobs:
 
-- **.NET**: restore, Release build and `dotnet test` for the whole solution. Postgres 16 and RabbitMQ 3.13
+- **.NET**: restore, Release build and `dotnet test -m:1` for the whole solution (test projects run one after
+  another). Postgres 16 and RabbitMQ 3.13
   (with the management API) run as service containers. They use the test-only credentials that are hard-coded in
   the test fixtures (`postgres` / `postgres`, `guest` / `guest`), not values from `.env`. Node 24 is installed for
   the `toFixed` parity tests.
@@ -267,9 +271,9 @@ Playwright e2e tests are not part of CI; they are run by hand against the full s
 - **No "alert resolved" event or email.** The map's `activeAlerts` is always `null`.
 - **Rate limiting is in memory on a single instance.** There is no data retention yet for `readings` and
   `notifications`.
-- **CI does not run the Playwright e2e tests.** Under heavy local load (all test projects in parallel on Docker
-  Desktop), a few DB-backed tests occasionally time out on infrastructure, not on assertions. Each passes when it
-  is rerun alone.
+- **CI does not run the Playwright e2e tests.** When all .NET test projects run in parallel on Docker Desktop, a
+  few DB-backed tests occasionally time out on infrastructure (not on assertions). CI and the documented command
+  therefore run the projects one after another with `-m:1`.
 
 The full list is in `CLAUDE.md` (section *Giới hạn đã biết*).
 

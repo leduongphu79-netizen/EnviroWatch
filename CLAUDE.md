@@ -317,7 +317,7 @@ MailHog UI: http://localhost:8025
 ```bash
 dotnet restore
 dotnet build
-dotnet test
+dotnet test -m:1   # từng project một, như CI; song song dễ timeout trên Docker Desktop
 ```
 
 Số test (đếm lại 2026-12-01 bằng đúng lệnh của CI, `--configuration Release`): .NET **1821**, frontend **829** (27 file), **tổng 2650**.
@@ -341,18 +341,23 @@ Mọi test dùng database / vhost riêng và tự dọn, không chạm dữ li�
 - **Job .NET** (timeout 40 phút):
   - service `postgres:16-alpine` và `rabbitmq:3.13-management-alpine`, có health check, map 5432 / 5672 / 15672;
   - SDK lấy từ `global.json`; Node 24 cho `JsToFixedParityTests`;
-  - restore → build Release → `dotnet test` Release với logger trx, upload `.trx` khi fail.
+  - restore → build Release → `dotnet test` Release **`-m:1`** (các project chạy lần lượt) với logger trx, upload `.trx` khi fail.
 - **Job frontend** (timeout 15 phút): `npm ci --ignore-scripts`, typecheck, `npm test`, build. **Không** chạy Playwright.
 - **Thông tin đăng nhập trong CI:** `postgres` / `postgres` và `guest` / `guest` là giá trị test **viết cứng** trong fixture
   (`PostgresTestDatabase`, `RabbitMqTestVirtualHost`, `SubscriptionSyncCrossCheckTests`), không đọc `.env`. Test tự sinh khóa JWT, không cần secret.
   ⚠️ **Production phải đổi mật khẩu Postgres và tài khoản RabbitMQ, không dùng `guest`.**
-- **Mô phỏng cục bộ (2026-12-01)** chạy đúng các lệnh trên postgres / rabbitmq của compose, stack ứng dụng vẫn chạy:
+- **Mô phỏng cục bộ (2026-12-01), đợt 1 — chưa có `-m:1`**, postgres / rabbitmq của compose, stack ứng dụng vẫn chạy:
   - .NET restore 1,9 s (cache ấm), build 19,1 s (tăng dần); test cả solution 3 lượt: 134,7 s / 77,6 s / 112,2 s.
   - **Chỉ lượt 2 xanh trọn 1821.** Lượt 1 và 3 đỏ 3 và 5 test, mọi lỗi đều là **timeout hạ tầng** (Npgsql mở kết nối / đọc stream; Management API RabbitMQ quá 15 s), không có assertion sai, mỗi lượt một test khác.
     Chạy riêng từng test đỏ 3 lần đều xanh (< 1 s). Nghi do Docker Desktop nghẽn khi 4 project song song cùng stack đang chạy (suy luận).
-    Nếu runner GitHub cũng đỏ kiểu này: thêm `-m:1` cho bước test (chạy tuần tự từng project), không skip test.
+    Vì vậy CI chạy `-m:1` (quyết định 2026-12-01, không đợi GitHub đỏ), không skip test, không đổi timeout trong test.
   - Frontend: `npm ci` 22,5 s, typecheck 4,6 s, test 10,5 s (829/829), build 5,7 s.
   - Test đỏ vì timeout **để lại database `*_test_<guid>` và vhost `envirowatch-test-<guid>`** (không kịp dọn). Sau lượt đỏ phải dọn tay bằng tên đúng mẫu đó.
+- **Đợt 2 — có `-m:1`** (đúng lệnh mới, Release), chỉ postgres + rabbitmq chạy (các service ứng dụng đã `docker compose stop`, chạy xong `docker compose start`):
+  - Lượt 1: **1821/1821, 90,1 s**. Lượt 2: **1821/1821 test xanh nhưng mã thoát 1, 117,5 s**: `[Test Collection Cleanup Failure (inbox-api)] Npgsql.NpgsqlException` khi
+    `InboxApiFixture` dọn database (`DROP DATABASE ... WITH (FORCE)`), để lại 1 database `notification_test_<guid>`. Lượt 3: **1821/1821, 72,1 s**.
+  - Thời gian từng project (chạy lần lượt): Alert 5 s, Environmental 7 s, Identity 15–20 s, Ingestion 4 s, Notification 19–60 s, IntegrationTests 4–5 s, Gateway 3 s.
+  - Còn lại rủi ro: lỗi dọn fixture vẫn làm job đỏ dù mọi test xanh (1/3 lượt cục bộ). Nếu GitHub gặp lại: chạy lại job; không sửa test khi chưa được duyệt.
   - Mỗi lượt test ghi dữ liệu vào `docker_data.vhdx` của Docker Desktop (không tự co): ổ C giảm khoảng 1,4 GB qua 3 lượt. Đo ổ C trước khi chạy nhiều lượt.
 - **Chỉ kiểm được sau khi push:** cú pháp và schema theo GitHub Actions (đã kiểm YAML bằng parser tập con, không có `actionlint`), culture Invariant và múi giờ UTC của runner,
   xuống dòng LF (không có `.gitattributes`), thời gian build nguội, độ ổn định trên runner 4 vCPU.

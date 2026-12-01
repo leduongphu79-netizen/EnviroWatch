@@ -81,8 +81,10 @@ jobs:
       - name: Build
         run: dotnet build EnviroWatch.sln --no-restore --configuration Release
 
+      # -m:1 runs the test projects one after another. In parallel they share one Postgres / RabbitMQ and hit
+      # infrastructure timeouts (seen in local dry runs); slower but stable on a 4-vCPU runner.
       - name: Test
-        run: dotnet test EnviroWatch.sln --no-build --configuration Release --logger trx --results-directory TestResults
+        run: dotnet test EnviroWatch.sln --no-build --configuration Release -m:1 --logger trx --results-directory TestResults
 
       - name: Upload test results
         if: failure()
