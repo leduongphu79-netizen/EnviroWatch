@@ -73,3 +73,9 @@ desktop.ini
 
 # File tam cua phien lam viec (khong commit)
 .tmp/
+
+# ---- Office lock files, crash dumps, local assistant output ----
+~$*
+*.dmp
+.claude/
+Claude outputs/
