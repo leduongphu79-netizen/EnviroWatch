@@ -48,11 +48,43 @@ public sealed class PostgresTestDatabase : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await DataSource.DisposeAsync();
-        NpgsqlConnection.ClearAllPools();
+        await DropDatabaseBestEffortAsync();
+    }
 
-        await using var admin = await OpenAdminAsync();
-        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{DatabaseName}\" WITH (FORCE)", admin);
-        await drop.ExecuteNonQueryAsync();
+    /// <summary>
+    /// Dọn dẹp best-effort: lỗi khi DROP (timeout, kết nối chen vào) KHÔNG được làm đỏ lượt test. Thử 3 lần (chờ 1 s, 2 s);
+    /// vẫn lỗi thì ghi một dòng cảnh báo ra stderr (tên database + SQLSTATE, không có chuỗi kết nối) và bỏ qua.
+    /// Database sót mang đúng mẫu <c>notification_test_&lt;guid&gt;</c>, dọn tay theo mẫu đó.
+    /// </summary>
+    private async Task DropDatabaseBestEffortAsync()
+    {
+        // Chỉ pool của chính database test; không đụng pool của collection khác đang chạy song song.
+        await using (var pooled = new NpgsqlConnection(ConnectionString))
+        {
+            NpgsqlConnection.ClearPool(pooled);
+        }
+
+        TimeSpan[] waits = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)];
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await using var admin = await OpenAdminAsync();
+                await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{DatabaseName}\" WITH (FORCE)", admin);
+                await drop.ExecuteNonQueryAsync();
+                return;
+            }
+            catch (NpgsqlException) when (attempt <= waits.Length)
+            {
+                await Task.Delay(waits[attempt - 1]);
+            }
+            catch (NpgsqlException ex)
+            {
+                var detail = ex is PostgresException pg ? $"SQLSTATE {pg.SqlState}: {pg.MessageText}" : $"SQLSTATE none ({ex.GetType().Name})";
+                Console.Error.WriteLine($"WARNING test cleanup: could not drop database {DatabaseName} after {attempt} attempts, {detail}");
+                return;
+            }
+        }
     }
 
     /// <summary>Chạy bootstrapper thật của service (EnsureCreated + SQL idempotent).</summary>

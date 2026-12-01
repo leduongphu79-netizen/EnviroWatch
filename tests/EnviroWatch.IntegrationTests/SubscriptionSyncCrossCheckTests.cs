@@ -43,8 +43,41 @@ public sealed class SubscriptionSyncCrossCheckTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _db.DisposeAsync();
-        NpgsqlConnection.ClearAllPools();
-        await AdminAsync($"DROP DATABASE IF EXISTS \"{_database}\" WITH (FORCE)");
+        await DropDatabaseBestEffortAsync();
+    }
+
+    /// <summary>
+    /// Dọn dẹp best-effort: lỗi khi DROP (timeout, kết nối chen vào) KHÔNG được làm đỏ lượt test. Thử 3 lần (chờ 1 s, 2 s);
+    /// vẫn lỗi thì ghi một dòng cảnh báo ra stderr (tên database + SQLSTATE, không có chuỗi kết nối) và bỏ qua.
+    /// Database sót mang đúng mẫu <c>notification_test_&lt;guid&gt;</c>, dọn tay theo mẫu đó.
+    /// </summary>
+    private async Task DropDatabaseBestEffortAsync()
+    {
+        // Chỉ pool của chính database test; không đụng pool của test khác đang chạy song song.
+        await using (var pooled = new NpgsqlConnection(Connection))
+        {
+            NpgsqlConnection.ClearPool(pooled);
+        }
+
+        TimeSpan[] waits = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)];
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await AdminAsync($"DROP DATABASE IF EXISTS \"{_database}\" WITH (FORCE)");
+                return;
+            }
+            catch (NpgsqlException) when (attempt <= waits.Length)
+            {
+                await Task.Delay(waits[attempt - 1]);
+            }
+            catch (NpgsqlException ex)
+            {
+                var detail = ex is PostgresException pg ? $"SQLSTATE {pg.SqlState}: {pg.MessageText}" : $"SQLSTATE none ({ex.GetType().Name})";
+                Console.Error.WriteLine($"WARNING test cleanup: could not drop database {_database} after {attempt} attempts, {detail}");
+                return;
+            }
+        }
     }
 
     private static async Task AdminAsync(string sql)

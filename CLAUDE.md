@@ -358,6 +358,7 @@ Mọi test dùng database / vhost riêng và tự dọn, không chạm dữ li�
     `InboxApiFixture` dọn database (`DROP DATABASE ... WITH (FORCE)`), để lại 1 database `notification_test_<guid>`. Lượt 3: **1821/1821, 72,1 s**.
   - Thời gian từng project (chạy lần lượt): Alert 5 s, Environmental 7 s, Identity 15–20 s, Ingestion 4 s, Notification 19–60 s, IntegrationTests 4–5 s, Gateway 3 s.
   - Còn lại rủi ro: lỗi dọn fixture vẫn làm job đỏ dù mọi test xanh (1/3 lượt cục bộ). Nếu GitHub gặp lại: chạy lại job; không sửa test khi chưa được duyệt.
+- **Dọn database test best-effort (2026-12-02):** 4 bản sao `PostgresTestDatabase` + `SubscriptionSyncCrossCheckTests` xóa pool của chính database test (`ClearPool`), `DROP ... WITH (FORCE)` thử 3 lần (chờ 1 s / 2 s), vẫn lỗi thì ghi `WARNING test cleanup: ...` (tên database + SQLSTATE) ra stderr, **chỉ thấy trong file `.trx`**, không ném; database sót dọn tay theo mẫu `*_test_<guid>`. Chạy lại đúng lệnh CI 3 lần: 1821/1821, mã 0, 0 cảnh báo, 135,1 / 110,7 / 91,2 s.
   - Mỗi lượt test ghi dữ liệu vào `docker_data.vhdx` của Docker Desktop (không tự co): ổ C giảm khoảng 1,4 GB qua 3 lượt. Đo ổ C trước khi chạy nhiều lượt.
 - **Chỉ kiểm được sau khi push:** cú pháp và schema theo GitHub Actions (đã kiểm YAML bằng parser tập con, không có `actionlint`), culture Invariant và múi giờ UTC của runner,
   xuống dòng LF (không có `.gitattributes`), thời gian build nguội, độ ổn định trên runner 4 vCPU.
