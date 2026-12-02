@@ -126,7 +126,10 @@ public class MimeSafetyTests
     private static (string Raw, MimeMessage Parsed) RoundTrip(MimeMessage message)
     {
         using var output = new MemoryStream();
-        message.WriteTo(FormatOptions.Default, output);
+        // Ghim CRLF: FormatOptions.Default xuống dòng theo hệ điều hành (Linux = LF), còn thư đi qua SMTP luôn là CRLF.
+        var options = FormatOptions.Default.Clone();
+        options.NewLineFormat = NewLineFormat.Dos;
+        message.WriteTo(options, output);
         var bytes = output.ToArray();
         using var input = new MemoryStream(bytes);
         return (Encoding.UTF8.GetString(bytes), MimeMessage.Load(input));

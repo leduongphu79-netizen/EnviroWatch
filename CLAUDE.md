@@ -360,6 +360,8 @@ Mọi test dùng database / vhost riêng và tự dọn, không chạm dữ li�
   - Còn lại rủi ro: lỗi dọn fixture vẫn làm job đỏ dù mọi test xanh (1/3 lượt cục bộ). Nếu GitHub gặp lại: chạy lại job; không sửa test khi chưa được duyệt.
 - **Dọn database test best-effort (2026-12-02):** 4 bản sao `PostgresTestDatabase` + `SubscriptionSyncCrossCheckTests` xóa pool của chính database test (`ClearPool`), `DROP ... WITH (FORCE)` thử 3 lần (chờ 1 s / 2 s), vẫn lỗi thì ghi `WARNING test cleanup: ...` (tên database + SQLSTATE) ra stderr, **chỉ thấy trong file `.trx`**, không ném; database sót dọn tay theo mẫu `*_test_<guid>`. Chạy lại đúng lệnh CI 3 lần: 1821/1821, mã 0, 0 cảnh báo, 135,1 / 110,7 / 91,2 s.
   - Mỗi lượt test ghi dữ liệu vào `docker_data.vhdx` của Docker Desktop (không tự co): ổ C giảm khoảng 1,4 GB qua 3 lượt. Đo ổ C trước khi chạy nhiều lượt.
+- **Lượt CI #1 trên GitHub (`e333eba`): 1817/1821.** 4 test `MimeSafetyTests` đỏ (`IndexOf("\r\n\r\n")` = -1) vì `FormatOptions.Default` của MimeKit xuống dòng theo hệ điều hành (Linux = LF); lỗi của test, SMTP luôn CRLF.
+  Đã ghim `NewLineFormat.Dos` trong `RoundTrip()` (commit `test(notification): pin CRLF in MimeSafetyTests round-trip so it passes on Linux CI`). Cục bộ: 9/9 `MimeSafetyTests`, 478/478 project.
 - **Chỉ kiểm được sau khi push:** cú pháp và schema theo GitHub Actions (đã kiểm YAML bằng parser tập con, không có `actionlint`), culture Invariant và múi giờ UTC của runner,
   xuống dòng LF (không có `.gitattributes`), thời gian build nguội, độ ổn định trên runner 4 vCPU.
 
