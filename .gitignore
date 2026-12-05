@@ -81,3 +81,5 @@ desktop.ini
 Claude outputs/
 
 docs/*.docx
+
+docs/prompts/
