@@ -79,3 +79,5 @@ desktop.ini
 *.dmp
 .claude/
 Claude outputs/
+
+docs/*.docx
